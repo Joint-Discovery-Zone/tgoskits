@@ -196,20 +196,22 @@ fn app_stack_region(args: &[String], envs: &[String], auxv: &[AuxEntry], sp: usi
     };
 
     let random_str_pos = push(b"0123456789abcdef");
-    let envs_slice: Vec<_> = envs
-        .iter()
-        .map(|env| {
-            push(b"\0");
-            push(env.as_bytes())
-        })
-        .collect();
-    let argv_slice: Vec<_> = args
-        .iter()
-        .map(|arg| {
-            push(b"\0");
-            push(arg.as_bytes())
-        })
-        .collect();
+    // `push` prepends to the stack image, so pushing in reverse order leaves
+    // the first element at the lowest address. Linux lays out argv/envp with
+    // argv[0] at the lowest address and increasing addresses for later
+    // entries; libuv's `uv_setup_args` relies on `argv[argc-1] > argv[0]` to
+    // compute the process-title capacity, and an inverted layout makes that
+    // subtraction underflow into a huge `memset` that faults at the stack top.
+    let mut envs_slice = vec![0usize; envs.len()];
+    for (i, env) in envs.iter().enumerate().rev() {
+        push(b"\0");
+        envs_slice[i] = push(env.as_bytes());
+    }
+    let mut argv_slice = vec![0usize; args.len()];
+    for (i, arg) in args.iter().enumerate().rev() {
+        push(b"\0");
+        argv_slice[i] = push(arg.as_bytes());
+    }
     let padding_null = "\0".repeat(size_of::<usize>());
     let sp = push(padding_null.as_bytes());
 
