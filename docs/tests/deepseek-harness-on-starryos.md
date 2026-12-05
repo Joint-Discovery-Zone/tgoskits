@@ -189,7 +189,128 @@ node /opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js web --help
 
 部分场景仍出现 `failed to prepare page fault ... Transparent { order: PageOrder(9) }`，来自 `prepare_cow_fault` 中 `page.mapping_refs() == 0` 返回 `BadState`。不影响 DSH 运行，但属待修问题。
 
-## 6. 相关文档
+## 6. 如何复现验证
+
+### 6.1 前置产物
+
+| 产物 | 路径 | 说明 |
+| --- | --- | --- |
+| 内核镜像 | `target/x86_64-unknown-none/release/starryos` | `cargo xtask starry build` 产出 |
+| 含 DSH 的 rootfs | `/tmp/rootfs-dsh2.img` | 6 GiB ext4，`mke2fs -d` 重建 |
+| QEMU 配置 | `/tmp/qemu-final.toml` | q35 + UEFI + nvme + virtio-net |
+
+### 6.2 关键坑：`--qemu-config` 里的 `-drive` 会被覆盖
+
+`cargo xtask starry qemu` 在 `diskless_explicit_qemu()` 返回 false 时，会调用
+`patch_qemu_rootfs()` 把配置中的 `-drive ... file=...` **改写为默认 rootfs**
+（`target/axbuild/rootfs/rootfs-x86_64-alpine.img`）。因此只在 toml 里写自定义镜像
+路径是无效的，guest 里看到的是原版 Alpine（`/usr/bin` 190 项、`/opt` 只有 `ltp`），
+表现为 `node: not found`。
+
+必须用 `--rootfs` 显式指定，走 `explicit_rootfs = Some(...)` 分支：
+
+```sh
+cargo xtask starry qemu --arch x86_64 \
+    --qemu-config /tmp/qemu-final.toml \
+    --rootfs /tmp/rootfs-dsh2.img
+```
+
+### 6.3 验证配置
+
+```toml
+args = [
+    "-machine", "q35",
+    "-nographic",
+    "-m", "2G",
+    "-device", "nvme,drive=disk0,serial=tgoskits,max_ioqpairs=64,msix_qsize=65",
+    "-drive", "id=disk0,if=none,format=raw,file=${workspace}/target/axbuild/rootfs/rootfs-dsh2.img",
+    "-device", "virtio-net-pci,netdev=net0",
+    "-netdev", "user,id=net0",
+]
+uefi = true
+to_bin = true
+fail_regex = ["(?i)\\bpanic(?:ked)?\\b"]
+timeout = 300
+
+[[shell_check_steps]]
+shell_prefix = "root@starry:"
+shell_cmd = '''
+export HOME=/root
+export PATH=/usr/local/bin:/usr/bin:/bin:/sbin
+echo "=== node ==="
+node --version
+echo "=== dsh --version ==="
+node /opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js --version
+echo "=== dsh web --help (前3行) ==="
+node /opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js web --help 2>&1 | head -3
+echo "FINAL_END"
+'''
+success_regex = ["(?m)^FINAL_END\\s*$"]
+```
+
+### 6.4 期望输出
+
+```
+=== node ===
+v24.22.3
+=== dsh --version ===
+0.2.2-rc.5
+=== dsh web --help (前3行) ===
+Usage: dsh --profile web [options]
+
+Serve the DeepSeek Harness browser UI.
+FINAL_END
+```
+
+### 6.5 分层验证清单
+
+| 层级 | 验证点 | 命令 | 期望 |
+| --- | --- | --- | --- |
+| 1. 镜像 | 文件系统一致 | `sudo e2fsck -fn <img>` | 无错误、无 `needs_recovery` |
+| 2. 镜像 | node 存在 | `debugfs -R "ls -l /usr/bin" <img>` | 有 `node`（100755） |
+| 3. guest | node 可执行 | `node --version` | `v24.22.3` |
+| 4. guest | argv 布局正确 | 见 6.6 | `ptcap` 合理、`memset ok` |
+| 5. guest | DSH 加载 | `dsh --version` | `0.2.2-rc.5` |
+| 6. guest | DSH 子命令 | `dsh web --help` | 打印 Usage |
+
+### 6.6 单独验证 argv 布局修复
+
+在 guest 内编译并运行，直接复现 libuv `uv_setup_args` 的算法：
+
+```sh
+apk add --no-cache gcc musl-dev
+cat > /tmp/libuv2.c <<'CEOF'
+#include <stdio.h>
+#include <string.h>
+int main(int argc, char **argv) {
+    for (int i = 0; i < argc; i++)
+        printf("  argv[%d] @%p len=%zu\n", i, (void *)argv[i], strlen(argv[i]));
+    size_t ptcap = (size_t)(argv[argc-1] + strlen(argv[argc-1]) + 1 - argv[0]);
+    printf("ptcap=%zu\n", ptcap);
+    memset(argv[0], 0, ptcap);
+    printf("memset ok\nLIBUV2_OK\n");
+    return 0;
+}
+CEOF
+gcc -O2 -o /tmp/libuv2 /tmp/libuv2.c
+/tmp/libuv2 -e "process.title='npm'; console.log('x')"
+```
+
+修复前：`argv[0]` 地址最高，`ptcap` 下溢为 `18446744073709551613`，
+`memset` 在栈顶 `0x40000000000` 触发 SIGSEGV。
+修复后：`argv[0]` 地址最低，`ptcap` 为正常小值，输出 `LIBUV2_OK`。
+
+### 6.7 常见失败排查
+
+| 现象 | 原因 | 处理 |
+| --- | --- | --- |
+| `node: not found`，但 debugfs 能看到 | `-drive` 被 patch 成默认镜像 | 加 `--rootfs` |
+| `node: not found`，`/usr/bin` 只有 190 项 | 同上，guest 挂的是原版 Alpine | 加 `--rootfs` |
+| `e2fsck` 报 `needs_recovery` | 镜像未干净卸载 | `sudo e2fsck -fy <img>` |
+| `npm --version` SIGSEGV @ `0x40000000000` | argv 布局反转（已修） | 确认内核含本修复 |
+| `dsh web` 不监听 3080 | profile 依赖未装（见 5.1） | 预装依赖或注入 pnpm |
+
+## 7. 相关文档
 
 - [DSH 环境检查](./deepseek-harness-env-check.md)
 - [Codewhale 运行记录（非 DSH）](./codewhale-official-on-starryos.md)
