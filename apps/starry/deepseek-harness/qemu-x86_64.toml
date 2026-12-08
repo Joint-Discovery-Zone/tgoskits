@@ -1,4 +1,6 @@
 args = [
+    "-machine",
+    "q35,accel=kvm:tcg",
     "-nographic",
     "-m",
     "2G",

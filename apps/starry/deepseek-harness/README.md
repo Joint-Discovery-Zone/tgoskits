@@ -14,6 +14,8 @@
 cargo xtask starry app qemu -t deepseek-harness --arch x86_64
 ```
 
+默认检查的 QEMU 参数 `q35,accel=kvm:tcg` 优先使用 KVM，Docker 容器需要允许 QEMU 访问宿主的 `/dev/kvm`。没有 KVM 时会回退到 TCG；应用初始化可能超过冒烟脚本等待登录 URL 的 300 秒，即使根文件系统已经命中缓存也会失败。
+
 ### 1.2 浏览器访问
 
 [Web 配置](./qemu-x86_64-web.toml) 将宿主机的 `127.0.0.1:3080` 转发到虚拟机的 3080 端口。先从有交互式终端的宿主机启动虚拟机：
