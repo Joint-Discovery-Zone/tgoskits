@@ -68,11 +68,33 @@ impl Drop for StarryAppQemuCase {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) const DEFAULT_ROOTFS_MIN_FREE_MIB: u64 = 64;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RootfsPreparation {
-    #[default]
-    Default,
+    Default(DefaultRootfsPreparation),
     AppOwned(AppOwnedRootfsPreparation),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DefaultRootfsPreparation {
+    pub(crate) min_free_mib: u64,
+    pub(crate) cache_inputs: Vec<PathBuf>,
+}
+
+impl Default for RootfsPreparation {
+    fn default() -> Self {
+        Self::Default(DefaultRootfsPreparation::default())
+    }
+}
+
+impl Default for DefaultRootfsPreparation {
+    fn default() -> Self {
+        Self {
+            min_free_mib: DEFAULT_ROOTFS_MIN_FREE_MIB,
+            cache_inputs: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +109,13 @@ pub(crate) struct RootfsPreparationConfig {
     pub(crate) mode: RootfsPreparationMode,
     pub(crate) builder: Option<PathBuf>,
     pub(crate) target_arch: Option<String>,
+    /// Free space to leave after overlay injection for guest-side runtime
+    /// writes (package installs, logs, temporary files).
+    #[serde(default)]
+    pub(crate) min_free_mib: Option<u64>,
+    /// Workspace-relative files determining the prebuild output.
+    #[serde(default)]
+    pub(crate) cache_inputs: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]

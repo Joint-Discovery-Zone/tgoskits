@@ -934,6 +934,14 @@ impl Location {
         self.entry.update_metadata(update)
     }
 
+    /// Records an automatic access-time update on a writable mount.
+    pub fn record_read_access(&self, atime: Duration) -> VfsResult<()> {
+        if self.is_readonly() {
+            return Err(VfsError::ReadOnlyFilesystem);
+        }
+        self.entry.record_read_access(atime)
+    }
+
     pub fn set_xattr(&self, name: &[u8], value: &[u8], mode: XattrSetMode) -> VfsResult<()> {
         if self.is_readonly() {
             return Err(VfsError::ReadOnlyFilesystem);

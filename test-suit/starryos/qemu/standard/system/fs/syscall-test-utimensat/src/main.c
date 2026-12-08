@@ -188,6 +188,27 @@ void test_ext4_whole_times(void)
 	CHECK(stx.stx_mtime.tv_sec == 5000000000LL, "statx mtime sec mismatch");
 	CHECK(stx.stx_mtime.tv_nsec == 999999999, "statx mtime nsec mismatch");
 
+	/* Ordinary reads may update atime but must not change the file's
+	 * modification or status-change time, including on final close. */
+	int fd = syscall(SYS_openat, AT_FDCWD, EXT4FILE, O_RDONLY, 0);
+	if (fd < 0) {
+		FAIL_CALL("open ext4 file for reading", fd, errno);
+		goto cleanup;
+	}
+	char byte;
+	CHECK_RET(syscall(SYS_read, fd, &byte, 1), 1, "read ext4 file");
+	CHECK_RET(syscall(SYS_close, fd), 0, "close read-only ext4 file");
+	struct stat after;
+	ret = stat(EXT4FILE, &after);
+	if (ret != 0) {
+		FAIL_CALL("stat ext4 file after read and close", ret, errno);
+		goto cleanup;
+	}
+	CHECK(after.st_ctim.tv_sec == st.st_ctim.tv_sec &&
+	      after.st_ctim.tv_nsec == st.st_ctim.tv_nsec, "read and close changed ctime");
+	CHECK(after.st_mtim.tv_sec == st.st_mtim.tv_sec &&
+	      after.st_mtim.tv_nsec == st.st_mtim.tv_nsec, "read and close changed mtime");
+
 cleanup:
 	unlink(EXT4FILE);
 	TEST_DONE();

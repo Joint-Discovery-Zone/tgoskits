@@ -19,6 +19,7 @@ use std::{
 
 use anyhow::{Context, bail, ensure};
 
+use super::resize;
 use crate::support::process::retry_text_file_busy;
 
 /// Reads a text file from a rootfs image with `debugfs`.
@@ -582,6 +583,63 @@ fn relative_symlink_target(from_dir: &Path, to: &Path) -> PathBuf {
     relative
 }
 
+/// Grows `rootfs_img` so `overlay_dir` plus `reserve_bytes` fit after injection.
+///
+/// `inject_overlay` writes through `debugfs`; an ext4 image with too little
+/// free space fails late, after the app's prebuild has already paid for
+/// downloading or compiling its payload. Callers that know their runtime
+/// needs (for example a guest package install) can pass them as a reserve.
+pub(crate) fn ensure_overlay_fits(
+    rootfs_img: &Path,
+    overlay_dir: &Path,
+    reserve_bytes: u64,
+) -> anyhow::Result<()> {
+    if !overlay_has_entries(overlay_dir)? {
+        return Ok(());
+    }
+    let overlay_bytes = overlay_size_bytes(overlay_dir)?;
+    let required = overlay_bytes.checked_add(reserve_bytes).ok_or_else(|| {
+        anyhow::anyhow!(
+            "overlay size plus reserve overflows for {}",
+            overlay_dir.display()
+        )
+    })?;
+    resize::ensure_rootfs_free_space(rootfs_img, required)
+}
+
+/// Estimates the ext4 space an overlay tree needs, rounding each entry up to a
+/// 4 KiB block. The estimate is intentionally conservative: file contents plus
+/// one block per directory and symlink is enough to keep the injection out of
+/// ENOSPC without parsing ext4 metadata.
+pub(crate) fn overlay_size_bytes(overlay_dir: &Path) -> anyhow::Result<u64> {
+    fn walk(dir: &Path, total: &mut u64) -> anyhow::Result<()> {
+        let entries =
+            fs::read_dir(dir).with_context(|| format!("failed to read {}", dir.display()))?;
+        for entry in entries {
+            let entry = entry.with_context(|| format!("failed to read {}", dir.display()))?;
+            let metadata = fs::symlink_metadata(entry.path())
+                .with_context(|| format!("failed to inspect {}", entry.path().display()))?;
+            let file_type = metadata.file_type();
+            let block_bytes = if file_type.is_dir() {
+                4096
+            } else {
+                metadata.len().div_ceil(4096).saturating_mul(4096)
+            };
+            *total = total.checked_add(block_bytes).ok_or_else(|| {
+                anyhow::anyhow!("overlay size overflows while reading {}", dir.display())
+            })?;
+            if file_type.is_dir() {
+                walk(&entry.path(), total)?;
+            }
+        }
+        Ok(())
+    }
+
+    let mut total = 4096; // the overlay root's own directory block
+    walk(overlay_dir, &mut total)?;
+    Ok(total)
+}
+
 /// Injects an overlay directory tree into an existing rootfs image.
 pub(crate) fn inject_overlay(rootfs_img: &Path, overlay_dir: &Path) -> anyhow::Result<()> {
     ensure!(
@@ -608,7 +666,7 @@ pub(crate) fn inject_overlay(rootfs_img: &Path, overlay_dir: &Path) -> anyhow::R
         .with_context(|| format!("failed to open {} for sync", rootfs_img.display()))?
         .sync_all()
         .with_context(|| format!("failed to sync injected image {}", rootfs_img.display()))?;
-    verify_overlay_regular_files(rootfs_img, overlay_dir, Path::new(""))
+    verify_overlay_regular_files(rootfs_img, overlay_dir)
 }
 
 /// Returns whether an overlay directory contains at least one entry.
@@ -717,45 +775,58 @@ fn collect_overlay_debugfs_commands(
     Ok(())
 }
 
-fn verify_overlay_regular_files(
-    rootfs_img: &Path,
-    overlay_dir: &Path,
-    relative_dir: &Path,
-) -> anyhow::Result<()> {
-    let current_dir = overlay_dir.join(relative_dir);
-    let mut entries = fs::read_dir(&current_dir)
-        .with_context(|| format!("failed to read {}", current_dir.display()))?
-        .collect::<Result<Vec<_>, _>>()
-        .with_context(|| format!("failed to read {}", current_dir.display()))?;
-    entries.sort_by_key(|entry| entry.file_name());
-
-    for entry in entries {
-        let relative_path = relative_dir.join(entry.file_name());
-        let file_type = entry
-            .file_type()
-            .with_context(|| format!("failed to inspect {}", entry.path().display()))?;
-        if file_type.is_dir() {
-            verify_overlay_regular_files(rootfs_img, overlay_dir, &relative_path)?;
-            continue;
+fn verify_overlay_regular_files(rootfs_img: &Path, overlay_dir: &Path) -> anyhow::Result<()> {
+    let mut files = Vec::new();
+    for entry in walkdir::WalkDir::new(overlay_dir) {
+        let entry = entry.with_context(|| format!("failed to walk {}", overlay_dir.display()))?;
+        if entry.file_type().is_file() {
+            files.push(entry.into_path());
         }
-        if file_type.is_symlink() {
-            continue;
+    }
+    if files.is_empty() {
+        return Ok(());
+    }
+    eprintln!(
+        "verifying {} overlay files in {}",
+        files.len(),
+        rootfs_img.display()
+    );
+    let scratch = tempfile::tempdir_in(rootfs_img.parent().context("rootfs image has no parent")?)?;
+    for batch in files.chunks(2048) {
+        let mut dumps = Vec::with_capacity(batch.len());
+        let mut commands = Vec::with_capacity(batch.len());
+        for (index, source) in batch.iter().enumerate() {
+            let guest_path = overlay_guest_path(source.strip_prefix(overlay_dir)?)?;
+            let destination = scratch.path().join(index.to_string());
+            commands.push(format!(
+                "dump {} {}",
+                debugfs_argument(&guest_path)?,
+                debugfs_path_argument(&destination)?
+            ));
+            dumps.push((source, guest_path, destination));
         }
-
-        let host_contents = fs::read(entry.path())
-            .with_context(|| format!("failed to read {}", entry.path().display()))?;
-        let guest_path = overlay_guest_path(&relative_path)?;
-        let image_contents = read_binary_file(rootfs_img, &guest_path)?.with_context(|| {
-            format!(
-                "overlay injection did not create {guest_path} in {}",
+        run_debugfs_script_with_command(
+            Command::new("debugfs"),
+            rootfs_img,
+            &commands,
+            "failed to read back overlay files",
+        )?;
+        for (source, guest_path, destination) in dumps {
+            let image_contents = fs::read(&destination).with_context(|| {
+                format!(
+                    "could not read back {guest_path} from {}",
+                    rootfs_img.display()
+                )
+            })?;
+            let host_contents =
+                fs::read(source).with_context(|| format!("failed to read {}", source.display()))?;
+            ensure!(
+                image_contents == host_contents,
+                "overlay injection content mismatch for {guest_path} in {}",
                 rootfs_img.display()
-            )
-        })?;
-        ensure!(
-            image_contents == host_contents,
-            "overlay injection content mismatch for {guest_path} in {}",
-            rootfs_img.display()
-        );
+            );
+            fs::remove_file(destination)?;
+        }
     }
 
     Ok(())
@@ -795,20 +866,36 @@ fn debugfs_argument(argument: &str) -> anyhow::Result<String> {
 
 /// Executes a generated `debugfs` script against a writable rootfs image.
 ///
-/// Stderr lines that only report that a directory already exists are suppressed
-/// because `mkdir /usr/bin` is harmless when the directory is already present.
-/// All other stderr output is forwarded so genuine errors remain visible.
+/// Stderr lines that only report harmless overlay replay conditions are
+/// suppressed: `mkdir` may find an existing directory, and the `rm` emitted
+/// before writing an overlay file may find no previous file to remove. All
+/// other stderr output is forwarded so genuine errors remain visible.
 fn run_debugfs_script(
     rootfs_img: &Path,
     commands: &[String],
     context_message: &str,
 ) -> anyhow::Result<()> {
-    run_debugfs_script_with_command(
-        Command::new("debugfs"),
-        rootfs_img,
-        commands,
-        context_message,
-    )
+    eprintln!("debugfs -w {}", rootfs_img.display());
+    let mut command = Command::new("debugfs");
+    command.arg("-w");
+    run_debugfs_script_with_command(command, rootfs_img, commands, context_message)
+}
+
+fn is_ignorable_debugfs_stderr_line(line: &str) -> bool {
+    line.contains("File exists")
+        || line.contains("already exists")
+        || line == "rm: File not found by ext2_lookup while trying to resolve filename"
+}
+
+fn forward_debugfs_stderr(reader: impl BufRead, mut output: impl Write) -> io::Result<()> {
+    for line in reader.lines() {
+        let line = line?;
+        if is_ignorable_debugfs_stderr_line(&line) {
+            continue;
+        }
+        writeln!(output, "{line}")?;
+    }
+    Ok(())
 }
 
 fn run_debugfs_script_with_command(
@@ -817,9 +904,7 @@ fn run_debugfs_script_with_command(
     commands: &[String],
     context_message: &str,
 ) -> anyhow::Result<()> {
-    eprintln!("debugfs -w {}", rootfs_img.display());
     let mut child = debugfs_command
-        .arg("-w")
         .arg(rootfs_img)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -838,17 +923,7 @@ fn run_debugfs_script_with_command(
         .take()
         .context("failed to open debugfs stderr")?;
     let filter_handle = thread::spawn(move || {
-        let reader = BufReader::new(stderr_handle);
-        for line in reader.lines() {
-            let line = match line {
-                Ok(l) => l,
-                Err(_) => break,
-            };
-            if line.contains("File exists") || line.contains("already exists") {
-                continue;
-            }
-            eprintln!("{line}");
-        }
+        let _ = forward_debugfs_stderr(BufReader::new(stderr_handle), io::stderr());
     });
 
     {
@@ -877,6 +952,24 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn debugfs_stderr_filter_suppresses_benign_overlay_replay_errors() {
+        let stderr = concat!(
+            "mkdir: File exists while trying to resolve filename\n",
+            "mkdir: /usr/bin: already exists\n",
+            "rm: File not found by ext2_lookup while trying to resolve filename\n",
+            "write: Permission denied while trying to resolve filename\n",
+        );
+        let mut forwarded = Vec::new();
+
+        forward_debugfs_stderr(stderr.as_bytes(), &mut forwarded).unwrap();
+
+        assert_eq!(
+            String::from_utf8(forwarded).unwrap(),
+            "write: Permission denied while trying to resolve filename\n"
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn overlay_injection_handles_host_paths_with_spaces() {
@@ -904,6 +997,74 @@ mod tests {
             read_binary_file(&rootfs_img, "/payload file.bin").unwrap(),
             Some(b"injected payload".to_vec())
         );
+
+        fs::write(overlay_dir.join("payload file.bin"), b"changed payload").unwrap();
+        let error = verify_overlay_regular_files(&rootfs_img, &overlay_dir).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("content mismatch for /payload file.bin")
+        );
+
+        fs::write(overlay_dir.join("payload file.bin"), b"injected payload").unwrap();
+        fs::write(overlay_dir.join("missing file.bin"), []).unwrap();
+        let error = verify_overlay_regular_files(&rootfs_img, &overlay_dir).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("could not read back /missing file.bin")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn overlay_size_rounds_entries_up_to_blocks() {
+        let root = tempdir().unwrap();
+        let overlay_dir = root.path().join("overlay");
+        fs::create_dir(&overlay_dir).unwrap();
+        fs::write(overlay_dir.join("tiny"), b"x").unwrap();
+
+        let size = overlay_size_bytes(&overlay_dir).unwrap();
+        assert_eq!(size % 4096, 0);
+        assert!(size >= 2 * 4096, "root and file blocks must both count");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_overlay_fits_grows_the_image_before_injection() {
+        let root = tempdir().unwrap();
+        let rootfs_img = root.path().join("rootfs.img");
+        assert!(
+            Command::new("truncate")
+                .args(["-s", "16M"])
+                .arg(&rootfs_img)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("mkfs.ext4")
+                .args(["-q", "-F"])
+                .arg(&rootfs_img)
+                .status()
+                .unwrap()
+                .success()
+        );
+
+        let overlay_dir = root.path().join("overlay");
+        fs::create_dir(&overlay_dir).unwrap();
+        let payload = vec![0x5a; 12 * 1024 * 1024];
+        fs::write(overlay_dir.join("libgallium.so"), &payload).unwrap();
+
+        ensure_overlay_fits(&rootfs_img, &overlay_dir, 8 * 1024 * 1024).unwrap();
+        inject_overlay(&rootfs_img, &overlay_dir).unwrap();
+
+        let injected = read_binary_file(&rootfs_img, "/libgallium.so")
+            .unwrap()
+            .unwrap();
+        assert_eq!(injected.len(), payload.len());
+        assert_eq!(injected.first(), Some(&0x5a));
+        assert_eq!(injected.last(), Some(&0x5a));
     }
 
     #[cfg(unix)]
