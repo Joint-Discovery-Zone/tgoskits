@@ -317,14 +317,18 @@ impl Drop for File {
         if needs_metadata_update_on_drop(self.inner.location(), flags) {
             #[cfg(test)]
             DROP_METADATA_UPDATE_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
-            let mut update = axfs_ng_vfs::MetadataUpdate::default();
-            if flags & 1 != 0 {
-                update.atime = Some(crate::os::wall_time());
-            }
-            if flags & 2 != 0 {
-                update.mtime = Some(crate::os::wall_time());
-            }
-            if let Err(err) = self.inner.location().update_metadata(update) {
+            let now = crate::os::wall_time();
+            let location = self.inner.location();
+            let result = if flags & 2 == 0 {
+                location.record_read_access(now)
+            } else {
+                location.update_metadata(axfs_ng_vfs::MetadataUpdate {
+                    atime: (flags & 1 != 0).then_some(now),
+                    mtime: Some(now),
+                    ..Default::default()
+                })
+            };
+            if let Err(err) = result {
                 warn!("Failed to update file times on drop: {err:?}");
             }
         }

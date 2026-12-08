@@ -304,6 +304,14 @@ where
         super::metadata::InodeLayout::from_filesystem(&self.filesystem).decode(number, inode)
     }
 
+    /// Records a buffered read that may not have reached the on-disk reader.
+    /// Unlike explicit timestamp changes, read access does not change ctime.
+    pub fn record_inode_read_access(&mut self, number: InodeNumber) -> Ext4Result<()> {
+        self.ensure_writable("inode:record_read_access")?;
+        self.filesystem
+            .touch_inode_atime_if_needed(&mut self.device, number)
+    }
+
     pub fn read_inode(
         &mut self,
         number: InodeNumber,
