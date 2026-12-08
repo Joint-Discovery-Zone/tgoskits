@@ -8,7 +8,7 @@
 
 ### 1.1 无密钥检查
 
-默认的 [QEMU 配置](./qemu-x86_64.toml) 在 StarryOS 内执行 [web-smoke.mjs](./web-smoke.mjs)。它创建临时 `DSH_HOME`，启动 `dsh web`，用一次性登录令牌换取 Cookie，并检查已认证的首页及其 JavaScript 资源。全部通过后输出 `DSH_WEB_PASSED`，退出前停止服务并删除临时状态。这条路径不需要 API Key，也不发送模型请求。
+默认的 [QEMU 配置](./qemu-x86_64.toml) 在 StarryOS 内执行 [web-smoke.mjs](./web-smoke.mjs)。它创建临时 `DSH_HOME`，先验证 Node 能按命令名在指定目录启动 Bash，再启动 `dsh web`，用一次性登录令牌换取 Cookie，并检查已认证的首页及其 JavaScript 资源。全部通过后输出 `DSH_WEB_PASSED`，退出前停止服务并删除临时状态。这条路径不需要 API Key，也不发送模型请求。
 
 ```bash
 cargo xtask starry app qemu -t deepseek-harness --arch x86_64
@@ -21,8 +21,7 @@ cargo xtask starry app qemu -t deepseek-harness --arch x86_64
 [Web 配置](./qemu-x86_64-web.toml) 将宿主机的 `127.0.0.1:3080` 转发到虚拟机的 3080 端口。先从有交互式终端的宿主机启动虚拟机：
 
 ```bash
-cargo xtask starry app qemu -t deepseek-harness --arch x86_64 \
-  --qemu-config qemu-x86_64-web.toml
+cargo xtask starry app qemu -t deepseek-harness --arch x86_64 --qemu-config qemu-x86_64-web.toml
 ```
 
 进入 StarryOS 串口后，运行以下命令。DSH 不接受 `0.0.0.0`，因此绑定 QEMU 用户网络分配给来宾的地址 `10.0.2.15`；`--public-url` 则让 DSH 打印宿主机浏览器实际访问的地址。
@@ -41,4 +40,4 @@ dsh web --no-open --host 10.0.2.15 --port 3080 --public-url http://127.0.0.1:308
 
 ## 2. 运行时与依赖
 
-[prebuild.sh](./prebuild.sh) 调用 [node-lang 的预构建脚本](../node-lang/prebuild.sh)，复用 Alpine musl Node.js 24、共享库和 ICU 数据。它用宿主机的 npm 按 [锁文件](./package-lock.json) 安装 `@deepseek-ai/dsh`，为目标选择 Linux x64 musl 原生依赖，再通过应用叠加层装入 `/opt/deepseek-harness`。[dsh 启动脚本](./dsh.sh) 将参数原样传给上游 CLI；虚拟机内不需要 npm，也不需要在线安装 DSH。首次准备需要能访问 Alpine 软件源及 npm registry，并具备与 `node-lang` 相同的宿主工具。
+[prebuild.sh](./prebuild.sh) 调用 [node-lang 的预构建脚本](../node-lang/prebuild.sh)，复用 Alpine musl Node.js 24、共享库和 ICU 数据，并为 DSH 启用可选的 GNU Bash 安装，并将 /bin/bash 及其共享库加入镜像。它用宿主机的 npm 按 [锁文件](./package-lock.json) 安装 `@deepseek-ai/dsh`，为目标选择 Linux x64 musl 原生依赖，再通过应用叠加层装入 `/opt/deepseek-harness`。[dsh 启动脚本](./dsh.sh) 将参数原样传给上游 CLI；虚拟机内不需要 npm，也不需要在线安装 DSH。首次准备需要能访问 Alpine 软件源及 npm registry，并具备与 `node-lang` 相同的宿主工具。

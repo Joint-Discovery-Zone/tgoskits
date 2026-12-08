@@ -14,7 +14,7 @@ if ! command -v npm >/dev/null; then
 fi
 
 node_dir="$app_dir/../node-lang"
-STARRY_APP_DIR="$node_dir" NODE_LANG_NODE_MAJOR=24 bash "$node_dir/prebuild.sh"
+STARRY_APP_DIR="$node_dir" NODE_LANG_NODE_MAJOR=24 NODE_LANG_WITH_BASH=1 bash "$node_dir/prebuild.sh"
 # The Node app also installs its own test programs, which DSH does not use.
 rm -- "$overlay/usr/bin/"{node-carpet.js,node-cli-carpet.sh,run_node_carpet.sh}
 

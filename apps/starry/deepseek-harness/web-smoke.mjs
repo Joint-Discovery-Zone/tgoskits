@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { promisify } from 'node:util';
 
 async function waitForLoginUrl(server) {
     const lines = createInterface({ input: server.stdout });
@@ -54,6 +55,13 @@ async function checkWeb(loginUrl) {
 async function main() {
     const dshHome = await mkdtemp(join(tmpdir(), 'dsh-smoke-'));
     try {
+        const { stdout } = await promisify(execFile)(
+            'bash',
+            ['-c', '[[ -n "$BASH_VERSION" ]] && pwd -P'],
+            { cwd: dshHome, timeout: 15_000 },
+        );
+        assert.equal(stdout.trim(), dshHome, 'Bash must run in the requested workspace');
+
         const server = spawn('dsh', ['web', '--no-open', '--host', '127.0.0.1', '--port', '0'], {
             env: { ...process.env, DSH_HOME: dshHome },
             stdio: ['ignore', 'pipe', 'inherit'],
