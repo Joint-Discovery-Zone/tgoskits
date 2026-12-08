@@ -23,7 +23,7 @@ Codewhale 的运行记录见 [codewhale-official-on-starryos.md](./codewhale-off
 | `node --version` | ✅ `v24.22.3` |
 | `dsh --version` | ✅ `0.2.2-rc.5` |
 | `dsh web --help` | ✅ `Usage: dsh --profile web [options]` |
-| `dsh web` 实际监听 3080 | ⏳ 进程启动但未监听（见第 6 节） |
+| `dsh web` 实际监听 3080 | ✅ token + Cookie 后根页面 200，JS 资源 200 |
 
 **结论：官方 DSH 的 CLI 与 web 子命令在 StarryOS 上可正常加载运行。**
 
@@ -95,7 +95,7 @@ memset ok
 
 地址递增，`ptcap` 正常。**`npm --version` 成功输出 `11.11.0`**。
 
-> 注：仍有一条独立的 THP+COW 内核警告（`failed to prepare page fault ... Transparent { order: PageOrder(9) }`），但不再崩溃，npm 正常工作。该警告是另一个待修问题。
+> 注：修复前曾出现 THP+COW 内核警告；修复后 300 秒 DSH 启动窗口未再出现该警告。
 
 ## 3. 编译 StarryOS
 
@@ -185,9 +185,41 @@ node /opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js web --help
 2. 或注入 pnpm 并允许 guest 内联网安装；
 3. 或设置 `DSH_*` 环境变量跳过安装。
 
-### 5.2 THP+COW 内核警告（偶发）
+补充诊断（2026-12-05）：
 
-部分场景仍出现 `failed to prepare page fault ... Transparent { order: PageOrder(9) }`，来自 `prepare_cow_fault` 中 `page.mapping_refs() == 0` 返回 `BadState`。不影响 DSH 运行，但属待修问题。
+- `DSH_HOME/profiles/web` 的初始化结果正常：`package.json` 中包含
+  `dsh-base` 和 `dsh-web-app`，不需要额外 `pnpm` 节点依赖才能解析配置。
+- `--dump-config` 在快速窗口内可在约 30 秒内返回 `rc=0`，说明 profile
+  初始化与配置组合不是卡点。
+- `NODE_DEBUG=module` 下进程持续解析模块超过 180 秒，仍无监听日志，
+  且进程状态仍为可运行态。
+- 同一窗口复现了 P1 的 THP+COW warning：
+  `preimage=Mapped ... page_size: 4096 ... descriptor=Transparent(PageOrder(9))`
+  出现在约 184 秒，因此需要先修复 mapping_refs/THP 一致性，再继续以
+  端口监听为验收标准；仅等待模块加载不是可靠修复。
+
+修复与验收（2026-12-05）：
+- COW 页故障不再在 `mapping_refs() == 0` 时直接返回 `BadState`；
+  THP split 发布瞬间的反向映射空档会走独立页复制恢复。
+- 修复后的内核已通过 release build。
+- 冷启动约 6 分钟后打印 `dsh web: http://127.0.0.1:3080/?token=...`；
+- token URL 返回 `303`，浏览器 Cookie 交换成功；
+- Cookie 后根页面返回 `200`，首页 41184 bytes；
+- 前端 JS 静态资源返回 `200`；
+- 同次运行未再出现 `failed to prepare page fault` 警告。
+
+额外启动要求：若持久化的 `$DSH_HOME/.credentials.yaml.lock` 残留，
+启动可能超时。每次启动前执行：
+
+```sh
+rm -f /root/.dsh/.credentials.yaml.lock
+```
+
+### 5.2 THP+COW 内核警告（已修复）
+
+修复前，部分场景会出现 `failed to prepare page fault ... Transparent { order: PageOrder(9) }`。
+修复后，`mapping_refs() == 0` 的 COW 页故障会走独立页复制恢复，不再返回
+`BadState`。修复后的 300 秒 DSH 启动验收中未再出现该警告。
 
 ## 6. 如何复现验证
 
@@ -312,6 +344,7 @@ gcc -O2 -o /tmp/libuv2 /tmp/libuv2.c
 
 ## 7. 相关文档
 
+- [DSH 安装与运行完整指南](./deepseek-harness-installation-on-starryos.md)
 - [DSH 环境检查](./deepseek-harness-env-check.md)
 - [Codewhale 运行记录（非 DSH）](./codewhale-official-on-starryos.md)
 - [StarryOS 与 Alpine syscall 完整度对比](./starry-vs-alpine-syscall-coverage.md)

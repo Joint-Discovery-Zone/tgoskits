@@ -1055,7 +1055,6 @@ impl Service {
             || socket_state_changed
             || router_rx_pending
     }
-
     pub fn next_poll_at(&mut self, sockets: &SocketSet) -> Option<Instant> {
         match (self.iface.poll_at(now(), sockets), self.next_dhcp_poll_at()) {
             (Some(interface), Some(dhcp)) => Some(core::cmp::min(interface, dhcp)),

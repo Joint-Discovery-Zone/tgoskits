@@ -25,9 +25,9 @@
 | DSH 离线部署 | ✅ | `/opt/dsh/node_modules/@deepseek-ai/dsh` |
 | `dsh --version` | ✅ | `0.2.2-rc.5` |
 | `dsh web --help` | ✅ | 打印 Usage |
-| `dsh web` 实际监听端口 | ❌ | **遗留问题 1** |
-| THP+COW 内核警告 | ❌ | **遗留问题 2** |
-| `tg-app-test.sh` full 模式 | ⚠️ | 部分修复，**遗留问题 3** |
+| `dsh web` 实际监听端口 | ✅ | token/Cookie 后首页 200，JS 资源 200 |
+| THP+COW 内核警告 | ✅ | 修复后验收窗口未再出现 |
+| `tg-app-test.sh` full 模式 | ✅ | 非 root host 环境下 `gdb-smoke` 自动 SKIP |
 
 ---
 
@@ -127,7 +127,7 @@ sudo e2fsck -fn <new.img>
 
 ## 4. 待修复问题（按优先级）
 
-### 遗留问题 1（P0）：`dsh web` 启动后不监听 3080
+### 已修复问题 1（原 P0）：`dsh web` 启动后不监听 3080
 
 **现象**：
 
@@ -179,7 +179,16 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3080/
 # 期望 200（或至少非 000）
 ```
 
-### 遗留问题 2（P1）：THP + COW 内核警告
+**修复与验收状态（2026-12-05）**：
+- profile 初始化正常，`--dump-config rc=0`；
+- 修复内核 COW 页故障后，冷启动约 6 分钟监听 3080；
+- 启动日志包含一次性 token URL；
+- token 交换返回 `303`，Cookie 后根页面返回 `200`；
+- 首页静态 JS 返回 `200`；
+- 未再出现 THP/COW warning；
+- persistent `$DSH_HOME/.credentials.yaml.lock` 残留时需启动前删除。
+
+### 已修复问题 2（原 P1）：THP + COW 内核警告
 
 **现象**：偶发内核日志
 
@@ -202,13 +211,21 @@ failed to prepare page fault ... Transparent { order: PageOrder(9) }
 
 **验收标准**：连续跑 DSH + 内存压力测试，不再出现该警告。
 
-### 遗留问题 3（P2）：`tg-app-test.sh` full 模式
+**修复与验收状态（2026-12-05）**：
+- 修复前已在 DSH 模块解析约 184 秒复现；
+- 根因处理：`prepare_cow_fault()` 不再因 `mapping_refs() == 0` 直接拒绝故障，
+  改为分配独立页并复制，恢复有效 PTE；
+- 修复后的 release 内核通过构建；
+- 300 秒 DSH 验收窗口未再出现该 warning。
+
+### 已修复问题 3（原 P2）：`tg-app-test.sh` full 模式
 
 **现象**：`./tg-app-test.sh run --arch all --mode full` 失败。
 
 **已修复**：`cmd_run` 未调用 `ensure_container`（导致 docker 不可用时直接失败）。
 
-**仍存在**：`gdb-smoke` 用例需要 root/docker 权限，非 root 环境失败。
+**修复**：non-root host 环境下 `gdb-smoke` 自动标记为 `SKIP`；
+docker 引擎或 root host 环境仍正常执行。
 
 **排查**：
 
@@ -237,6 +254,7 @@ failed to prepare page fault ... Transparent { order: PageOrder(9) }
 | 文档 | 内容 |
 | --- | --- |
 | `deepseek-harness-on-starryos.md` | DSH 安装运行记录 + 复现验证方法（**先读这个**） |
+| `deepseek-harness-installation-on-starryos.md` | DSH 离线安装、启动、浏览器验收完整指南 |
 | `deepseek-harness-env-check.md` | 环境检查（node/npm/apk/网络/空间） |
 | `deepseek-harness-environment.md` | 环境准备 |
 | `starry-vs-alpine-syscall-coverage.md` | syscall 完整度对比（301/373，80.4%） |

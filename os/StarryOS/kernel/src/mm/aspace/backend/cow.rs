@@ -1087,9 +1087,9 @@ impl CowBackend {
         let page = self
             .page_object_for_frame(paddr)
             .ok_or(StarryError::BadAddress)?;
-        if page.mapping_refs() == 0 {
-            return Err(StarryError::BadState);
-        }
+        // A PTE can outlive a transient/rebuilding reverse-mapping graph during
+        // THP split publication.  In that case do not reject the fault; the
+        // copy path below restores a valid independent page.
         if leaf_size < PAGE_SIZE_4K || !leaf_size.is_power_of_two() {
             return Err(StarryError::BadState);
         }

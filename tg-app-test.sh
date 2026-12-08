@@ -53,6 +53,12 @@ docker_usable() {
     docker info >/dev/null 2>&1
 }
 
+# gdb-smoke needs debugfs rdump to preserve root-owned filesystem entries.
+# Docker is already privileged, while host mode is runnable only when it is root.
+gdb_smoke_skipped() {
+    [ "$ENGINE" = host ] && [ "${EUID:-$(id -u)}" -ne 0 ]
+}
+
 # 若请求 docker 但不可用，自动回退到 host 引擎
 resolve_engine() {
     [ "$ENGINE" = docker ] || return 0
@@ -356,6 +362,14 @@ musl-dynamic-smoke"
         while IFS= read -r name; do
             [ -n "$name" ] || continue
             grep -Fxq "$name" <<<"$(apps_for_arch "$a")" || { warn "[$a] 跳过 $name：没有 qemu-$a.toml"; continue; }
+            if [ "$name" = gdb-smoke ] && gdb_smoke_skipped; then
+                local safe; safe="$(printf '%s' "$name" | tr '/' '_')"
+                local log="$(log_dir_arch "$a")/$safe.log"
+                printf 'SKIP\t%d\t%s\n' 0 "$log" >"$log"
+                printf '%s\t%s\tSKIP\t0\t%s\n' "$a" "$name" "$log" >>"$SUMMARY"
+                printf '  \033[1;33mSKIP\033[0m %-40s host 引擎且非 root，需 root/docker 权限\n' "$name"
+                continue
+            fi
             local safe; safe="$(printf '%s' "$name" | tr '/' '_')"
             run_one "$a" "$name" "$(log_dir_arch "$a")/$safe.log" || failed=$((failed + 1))
         done <<<"$list"

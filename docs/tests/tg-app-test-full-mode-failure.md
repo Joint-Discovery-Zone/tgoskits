@@ -11,6 +11,23 @@
 
 ---
 
+## 已实现：non-root host 环境自动 SKIP
+
+`tg-app-test.sh` 已增加用例筛选：
+
+- `ENGINE=host` 且当前用户不是 root：`gdb-smoke` 标记为 `SKIP`，不计入失败数。
+- Docker 引擎：正常执行。
+- Host 引擎且以 root 运行：正常执行。
+
+验收 dry-run：
+
+```text
+SKIP gdb-smoke host 引擎且非 root，需 root/docker 权限
+全部通过
+```
+
+汇总 TSV 中该项的 `rc` 列为 `SKIP`。
+
 ## 问题 1：脚本引擎回退失效（已修复）
 
 ### 现象

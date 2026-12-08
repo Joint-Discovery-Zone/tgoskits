@@ -605,6 +605,29 @@ impl Router {
 
         let mut rules = Vec::new();
         if let Some(address) = address {
+            // Linux installs a host-local route `local <addr>/32 dev lo` for
+            // every interface address, so traffic addressed to the host's own
+            // address is delivered through loopback instead of being pushed
+            // back out the interface and lost. Without it, connecting to
+            // `10.0.2.15:port` (the guest's own eth0 address, which is what
+            // QEMU user-mode host forwarding targets) never reaches a local
+            // listener. `sort_rules` orders by descending prefix length, so
+            // this /32 wins over the interface's on-link /prefix route below.
+            //
+            // The rule keeps the configured interface id (not LOOPBACK) so
+            // `replace_ipv4_rules_for_interface` retires it on the next
+            // reconfiguration; only `dev` names the loopback endpoint, which
+            // is what `dispatch_unicast_packet` checks to deliver locally.
+            if let Some((lo_dev, _)) = self.loopback_endpoint() {
+                rules.push(Rule::new(
+                    Ipv4Cidr::new(address.address(), 32).into(),
+                    None,
+                    lo_dev,
+                    interface_id,
+                    address.address().into(),
+                    metric,
+                ));
+            }
             rules.push(Rule::new(
                 address.into(),
                 None,
@@ -625,6 +648,18 @@ impl Router {
             }
         }
         rules
+    }
+
+    /// Returns the device index and interface id of the loopback endpoint.
+    fn loopback_endpoint(&self) -> Option<(usize, InterfaceId)> {
+        self.devices
+            .iter()
+            .enumerate()
+            .find_map(|(index, device)| {
+                let device = device.as_ref()?;
+                (device.interface_id == InterfaceId::LOOPBACK)
+                    .then_some((index, device.interface_id))
+            })
     }
 
     /// Moves device-produced packets into the smoltcp RX buffer.
