@@ -256,7 +256,10 @@ fn default_rootfs_preparation_reads_min_free_mib() {
 
     assert_eq!(
         preparation,
-        RootfsPreparation::Default(DefaultRootfsPreparation { min_free_mib: 256 })
+        RootfsPreparation::Default(DefaultRootfsPreparation {
+            min_free_mib: 256,
+            ..DefaultRootfsPreparation::default()
+        })
     );
 }
 
