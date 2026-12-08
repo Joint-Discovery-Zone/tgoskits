@@ -25,10 +25,10 @@ cargo xtask starry app qemu -t deepseek-harness --arch x86_64 \
   --qemu-config qemu-x86_64-web.toml
 ```
 
-进入 StarryOS 串口后，运行以下命令。 `--public-url` 让 DSH 打印宿主机浏览器实际访问的地址。
+进入 StarryOS 串口后，运行以下命令。DSH 不接受 `0.0.0.0`，因此绑定 QEMU 用户网络分配给来宾的地址 `10.0.2.15`；`--public-url` 则让 DSH 打印宿主机浏览器实际访问的地址。
 
 ```sh
-dsh web --no-open --host 0.0.0.0 --port 3080 --public-url http://127.0.0.1:3080/
+dsh web --no-open --host 10.0.2.15 --port 3080 --public-url http://127.0.0.1:3080/
 ```
 
 打开 DSH 输出的完整登录 URL（含一次性令牌），之后可在 Web 界面配置模型凭据。按 `Ctrl+C` 停止 Web 服务，再按 `Ctrl+A`、`X` 退出 QEMU。根磁盘的写入只保存在本次运行的临时快照，退出后不会保留会话或凭据。

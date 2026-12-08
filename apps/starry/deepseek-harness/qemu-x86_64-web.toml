@@ -1,4 +1,6 @@
 args = [
+    "-machine",
+    "q35,accel=kvm:tcg",
     "-nographic",
     "-m",
     "2G",
@@ -13,6 +15,7 @@ args = [
 ]
 uefi = true
 to_bin = true
+fail_regex = ['(?i)\bpanic(?:ked)?\b']
 timeout = 0
 
 [rootfs_preparation]
