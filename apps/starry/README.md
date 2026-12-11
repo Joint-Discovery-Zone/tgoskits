@@ -100,15 +100,6 @@ cargo xtask starry qemu \
 See `picoclaw-cli/README.md` for the online agent, gateway, and interactive
 flows.
 
-## DeepSeek Harness
-
-[DeepSeek Harness](deepseek-harness/README.md) 在 x86_64 QEMU 中复用 Node.js 24，
-提供不依赖 API Key 的 Web 冒烟检查和宿主机浏览器访问方式。
-
-```bash
-cargo xtask starry app qemu -t deepseek-harness --arch x86_64
-```
-
 ## K230 KPU NNCase
 
 The `k230-kpu-nncase` case is the operator-facing K230 KPU/NPU demo. It installs

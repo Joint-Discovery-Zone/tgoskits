@@ -1,7 +1,0 @@
-{
-  "name": "starry-deepseek-harness",
-  "private": true,
-  "dependencies": {
-    "@deepseek-ai/dsh": "0.2.2-rc.5"
-  }
-}
