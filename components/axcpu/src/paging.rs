@@ -112,6 +112,12 @@ impl TableMeta for ArchPagingMeta {
         }
         #[cfg(not(target_arch = "riscv64"))]
         Self::flush_batch(vaddrs);
+        // Leaf invalidation alone does not drop instructions already fetched
+        // from the old bytes of a cross-modified page. Callers such as
+        // protect_page can reach this local flush without any platform
+        // shootdown around it, so complete the instruction synchronization
+        // here (x86_64: compiler_fence + cpuid).
+        crate::cache::flush_icache_all();
     }
 
     fn flush_before_make(vaddr: VirtAddr, page_size: usize) -> page_table_generic::PagingResult {

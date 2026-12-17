@@ -362,6 +362,11 @@ impl TlbShootdown for AxHalTlbShootdown {
 
     fn flush_local(&self, start: VirtAddr, size: usize) {
         crate::KernelMmu::flush_tlb_range(start, size);
+        // invlpg invalidates the translation but not instructions already
+        // fetched into the pipeline or the uop cache. Serialize instruction
+        // fetch so cross-modifying code cannot resume from stale decoded
+        // bytes after the permission change (x86_64: compiler_fence + cpuid).
+        flush_icache_all();
     }
 }
 
@@ -412,6 +417,12 @@ struct FlushRangeArg {
 unsafe fn flush_tlb_range_thunk(arg: *mut ()) {
     let arg = unsafe { &*(arg as *const FlushRangeArg) };
     crate::KernelMmu::flush_tlb_range(VirtAddr::from(arg.start), arg.size);
+    // Same cross-modifying-code serialization as `flush_local`: after the
+    // remote CPU invalidates its translation it must serialize instruction
+    // fetch before resuming, or it may execute stale decoded bytes of a
+    // code page this shootdown just superseded (x86_64: compiler_fence +
+    // cpuid).
+    flush_icache_all();
 }
 
 /// Flushes the entire instruction cache on all available CPUs.

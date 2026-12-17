@@ -6195,6 +6195,14 @@ impl AddrSpace {
             protected: u32::try_from(protected_leaves).unwrap_or(u32::MAX),
             ..PteDelta::default()
         });
+        // `protect_range` only flushes the calling CPU's TLB. A JIT that
+        // switches a code page between writable and executable on one CPU
+        // while another CPU executes it would keep the stale translation and
+        // fault on the old permission. Publish the whole protected range to
+        // every CPU that may have it loaded.
+        if let Some(tlb_range) = TlbRange::new(start, size) {
+            mutation.add_tlb_range(tlb_range);
+        }
         let split_slots = splits
             .iter()
             .map(|split| split.child_slots.len().saturating_sub(1))
