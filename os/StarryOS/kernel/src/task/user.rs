@@ -407,9 +407,40 @@ fn handle_user_exception(
         syndrome.iss,
         exc_info
     );
+    // [dsh-sigill-forensics] On SIGILL, record the live page-table entry,
+    // the mapping view, and the faulting bytes so a crash log alone can
+    // discriminate: PTE absent but instruction was fetched = stale
+    // translation; PTE valid but bytes are garbage = torn/stale content;
+    // PTE present non-executable = stale execute flag.
+    if matches!(kind, ExceptionKind::IllegalInstruction) {
+        if let Ok(mm) = thr.proc_data.pin_aspace() {
+            let aspace = mm.lock();
+            let ip = uctx.ip();
+            let ip_va = VirtAddr::from(ip);
+            let pte = aspace.translate(ip_va);
+            let map = aspace.query_mapping(ip_va);
+            let mut buf = [0u8; 24];
+            let bytes = aspace.read(ip_va, &mut buf).map(|_| buf).ok();
+            warn!(
+                "ud-forensics: task={}, ip={:#x}, pte={:?}, map={:?}, bytes={:x?}",
+                current.id_name(),
+                ip,
+                pte,
+                map,
+                bytes
+            );
+        }
+    }
     let sig_info = match kind {
-        ExceptionKind::Misaligned => SignalInfo::new_kernel(Signo::SIGBUS),
-        ExceptionKind::Breakpoint => SignalInfo::new_kernel(Signo::SIGTRAP),
+        // Misaligned access: Linux SIGBUS/BUS_ADRALN publishes the faulting
+        // access address as `si_addr`; fall back to the trapping PC when the
+        // trap reports no data address.
+        ExceptionKind::Misaligned => SignalInfo::new_kernel_at(
+            Signo::SIGBUS,
+            exc_info.fault_addr().unwrap_or(uctx.ip()),
+        ),
+        // `int3` / BRK: Linux publishes `si_addr` = trapping PC (TRAP_BRKPT).
+        ExceptionKind::Breakpoint => SignalInfo::new_kernel_at(Signo::SIGTRAP, uctx.ip()),
         ExceptionKind::IllegalInstruction => {
             // AArch64 EL0 reads of ID_AA64*_EL1 (CPU feature
             // detection, e.g. the Go runtime) trap as EC=0 /
@@ -419,7 +450,11 @@ fn handle_user_exception(
             if super::user_cpu_features::emulate_mrs_id_reg(current, uctx) {
                 return;
             }
-            SignalInfo::new_kernel(Signo::SIGILL)
+            // Linux SIGILL semantics: `si_addr` = faulting instruction
+            // pointer, so handlers can identify the trapping instruction
+            // (V8 / HotSpot misexecution classifiers read it). `si_code`
+            // stays on the SI_KERNEL chain as before.
+            SignalInfo::new_kernel_at(Signo::SIGILL, uctx.ip())
         }
         // x86 `#DE`: integer divide-by-zero or the
         // `INT_MIN / -1` overflow. POSIX/Linux deliver SIGFPE
@@ -433,7 +468,8 @@ fn handle_user_exception(
         ExceptionKind::ArithmeticError => {
             SignalInfo::new_fault(Signo::SIGFPE, FPE_INTDIV, uctx.ip())
         }
-        _ => SignalInfo::new_kernel(Signo::SIGTRAP),
+        // Other synchronous traps know their PC; publish it like Linux.
+        _ => SignalInfo::new_kernel_at(Signo::SIGTRAP, uctx.ip()),
     };
     raise_signal_fatal(sig_info, uctx).expect("Failed to send fatal exception signal");
 }
