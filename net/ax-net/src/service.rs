@@ -266,6 +266,16 @@ impl NetControl {
                     .find(|interface| interface.id == interface_id)
                     .is_some_and(|interface| interface.flags.contains(InterfaceFlags::UP))
             })
+            .or_else(|| {
+                // Local destinations ignore the device binding: when `dst_addr`
+                // is one of the host's own addresses it matches its self-route
+                // (rules whose `src` equals the destination address, e.g. the
+                // /32 rule added for each interface address), so a socket bound
+                // to 127.0.0.1 can still resolve 10.0.2.15 and vice versa.
+                // Rule sources are always local interface addresses, so this
+                // fallback can never match a remote destination.
+                routes.select_route_for_source(dst_addr, dst_addr)
+            })
             .ok_or(NetError::NoSuchDeviceOrAddress)?;
         if let Some(interface) = state
             .interfaces
