@@ -11,6 +11,8 @@ extern crate std;
 mod aspace;
 mod backend;
 mod error;
+#[cfg(test)]
+mod host_sync;
 mod kernel_alloc;
 mod tlb;
 
