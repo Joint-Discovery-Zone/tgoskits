@@ -98,3 +98,64 @@ round FAIL 才是真·内核侧丢唤醒（worker 的 5s wait 超时故意长于
 把 `dsh-host-frontend-static/lib/index.js` 的两处 `await readFile(...)` 换成
 `fs.readFileSync(...)`（历史已验证有效，见 `git show 1ebb6eb92^:docs/tests/
 dsh-on-starryos-debug-blocker.md` §3）。内核修复已实测生效，此缓解仅作回退备用。
+
+## koffi SSE4.1 硬编码 治本重建（koffi-rebuild 任务，2026-12-17）
+
+### 症状与根因
+guest 用纯 `-cpu qemu64`（SSE2-only）时 DSH 进程 SIGILL。反汇编定位到 koffi.node
+（`@koromix/koffi-linux-x64` musl 变体，3.1.1）FFI 分派路径（0x65aef 处 `pinsrq` 等），
+.text 内无条件烘入 SSE4.1 指令 173 条。根因是 koffi 包自带构建工具
+**cnoke.cjs:320-321** 内嵌 CMake 模板硬编码：
+
+```
+set(CMAKE_<lang>_FLAGS_RELEASE "${CMAKE_<lang>_FLAGS_RELEASE} -march=x86-64-v2")
+set(CMAKE_<lang>_FLAGS_RELWITHDEBINFO "... -march=x86-64-v2")
+```
+
+x86-64-v2 = SSE4.1+SSE4.2+POPCNT 基线。上游预编译产物即由此产出（手写汇编
+src/abi/*.S 无任何 SSE4.1，全部为编译器烘入）。
+
+### 修复
+`koffi-cnoke-march-x86-64.patch`：cnoke.cjs:320-321 两处 `-march=x86-64-v2` →
+`-march=x86-64`（patch 对 3.1.1 原文件 `patch -p0` 干净应用，已验证）。
+用 `rebuild-koffi-baseline.sh` 重建两个变体：
+- **musl_x64**（guest 生效变体）：Bootlin buildroot x86-64 musl 工具链
+  （GCC 13.x + musl 1.2.5，`x86_64-buildroot-linux-musl-gcc/g++`）
+- **linux_x64**（glibc）：host gcc 13.3
+产物均带 cnoke 输出 `build/koffi/linux_x64/koffi.node`（cnoke 不感知 libc）。
+
+### 验证数据（构建主机，2026-12-17）
+| 检查 | 原预编译 musl_x64 | 重建 musl_x64 | 重建 linux_x64 |
+|---|---|---|---|
+| SSE4.x 助记符（objdump -d 扫描） | 203 | **0** | **0** |
+| SSE4.x 原始编码（66 0f 38/3a、REX 变体、f3 0f b8） | 217（16×66 0f 38、183×66 48 0f 3a、18×66 49 0f 3a） | **0** | **0** |
+| pinsrq/pcmpistri/popcnt/crc32 | 有（含 0x65aef） | **0** | **0** |
+| FFI smoke `add(2,3)=5` | — | **PASS**（rootfs node v24.22.3 + ld-musl 加载器直跑，且只留 musl 候选验证实际加载的就是该产物） | **PASS**（host node v24.11.1） |
+
+安装后复检（rootfs 树 4 处）：md5 与产物一致、SSE4.x 扫描 0 命中。
+经真实加载路径复测：`cd /tmp/rootfs-tree/opt/dsh && node -e "require('koffi')..."` →
+`KOFFI_FFI_SMOKE_FINAL_OK`。
+
+### 替换位置（rootfs 树，rootfs 镜像即由此打包）
+- `/opt/dsh/node_modules/@koromix/koffi-linux-x64/{musl_x64,linux_x64}/koffi.node`
+- `/usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@koromix/koffi-linux-x64/{musl_x64,linux_x64}/koffi.node`
+
+原文件备份：`/tmp/koffi-backup/koffi-linux-x64/`（含 musl_x64/linux_x64 两个原始
+koffi.node 与该包 package.json/index.js）。md5：原 musl_x64=6e21ca2e…、原
+linux_x64=b62caa3f…；新 musl_x64=16c05f2f…、新 linux_x64=05199f2b…。
+
+### guest 集成验证步骤（待集成阶段执行）
+1. 用已更新的 `/tmp/rootfs-tree` 重建 rootfs 镜像（沿用既有 `mke2fs -d` 流程）。
+2. 用**纯 `-cpu qemu64`**（不加 `+sse4.1/+sse4.2/+popcnt`）启动 guest。
+3. guest 内 FFI smoke（无需外部 so，直接 bind musl 的 abs）：
+   `cd /opt/dsh && node -e "const koffi=require('koffi');const libc=koffi.load('/lib/ld-musl-x86_64.so.1');const abs=libc.func('int abs(int)');if(abs(-5)!==5)process.exit(1);console.log('KOFFI_GUEST_SMOKE_OK')"`
+4. 启动 DSH web（原命令），正常对话与命令调用（常规流量即走 koffi FFI 分派路径），确认无 SIGILL。
+5. 跑 `verify/dsh-fs-async-repro.js` 全套回归 + `curl` 303/200/404 端到端。
+
+### 备注与不确定性
+- 重建产物 DT_NEEDED 变化：原为 `libstdc++.so.6 + libc.musl-x86_64.so.1`，新为
+  `libstdc++.so.6 + libgcc_s.so.1 + libc.so`；rootfs 的 `/usr/lib/libc.so → ld-musl-x86_64.so.1`
+  存在，加载实测通过（smoke 即证）。
+- 未跑 QEMU/内核构建（约束）；guest 端 3-5 步为集成阶段事项。
+- 环境死路（记录）：docker 在嵌套环境 overlayfs 挂载被禁不可用；musl.cc 交叉工具链
+  （GCC 11.2.1）musl 头缺 statx，编不过 koffi（lib/native/base/base.cc:2955 用 struct statx）。
