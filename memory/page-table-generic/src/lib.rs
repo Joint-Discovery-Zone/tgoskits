@@ -104,6 +104,29 @@ pub trait TableMeta: Sync + Send + Clone + Copy + 'static {
         Self::flush_batch(vaddrs);
     }
 
+    /// Invalidates leaf translations for `vaddrs` without the
+    /// instruction-fetch synchronization of [`Self::flush_leaf_batch`].
+    ///
+    /// Sufficient for permission changes whose old and new configurations
+    /// cannot hold executable bytes. Callers that may affect executable bytes
+    /// pair this with [`Self::serialize_instruction_fetch`] once at the end of
+    /// the batch. The default conservatively equals [`Self::flush_leaf_batch`].
+    fn flush_leaf_batch_data(vaddrs: &[VirtAddr]) {
+        Self::flush_leaf_batch(vaddrs);
+    }
+
+    /// Orders instruction fetch against earlier code writes on this hart
+    /// (x86_64: a serializing CPUID).
+    ///
+    /// Cross-modifying code needs one such barrier after the last leaf
+    /// invalidation of a batch. One call covers the whole batch: a serializing
+    /// barrier is a global instruction-ordering point, so a single
+    /// serialization after the final invalidation is equivalent to
+    /// serializing per page, while the local CPU runs kernel code in between
+    /// and remote CPUs synchronize through the platform shootdown. The default
+    /// is empty because the default data path already serializes.
+    fn serialize_instruction_fetch() {}
+
     /// Completes invalidation after clearing an old descriptor and before
     /// installing its replacement.
     ///
@@ -148,9 +171,13 @@ pub trait TableMeta: Sync + Send + Clone + Copy + 'static {
     /// this hook then publishes the new descriptor. Architectures that can
     /// retain an invalid translation must also invalidate it after the write.
     /// This does not confirm remote revocation or permit owner reclamation;
-    /// those still require the caller's shootdown. The default retains the
-    /// metadata's batch invalidation scope.
-    fn publish_new_mapping(vaddr: VirtAddr) {
+    /// those still require the caller's shootdown. `config` describes the
+    /// published bytes so an implementation can skip instruction-fetch
+    /// serialization for mappings that can never enter the instruction
+    /// stream: cross-modifying code only matters for executable bytes. The
+    /// default retains the metadata's batch invalidation scope.
+    fn publish_new_mapping(vaddr: VirtAddr, config: PteConfigOf<Self>) {
+        let _ = config;
         Self::flush_batch(core::slice::from_ref(&vaddr));
     }
 }
@@ -183,6 +210,16 @@ pub trait PageTableEntry: Debug + Sync + Send + Clone + Copy + Sized + 'static {
 
     /// Decodes the owner-defined leaf configuration.
     fn config(&self, is_dir: bool) -> Self::PteConfig;
+
+    /// Whether `config` can place bytes into the instruction stream.
+    ///
+    /// A permission change only needs cross-modifying-code serialization when
+    /// the old or the new configuration is executable. The default is
+    /// conservative `true`; formats that carry an execute permission override
+    /// it.
+    fn config_is_executable(_config: &Self::PteConfig) -> bool {
+        true
+    }
 
     /// Returns whether this entry participates in address translation.
     ///

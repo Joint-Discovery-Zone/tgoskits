@@ -120,6 +120,15 @@ impl TableMeta for ArchPagingMeta {
         crate::cache::flush_icache_all();
     }
 
+    fn flush_leaf_batch_data(vaddrs: &[VirtAddr]) {
+        Self::flush_batch(vaddrs);
+    }
+
+    fn serialize_instruction_fetch() {
+        // x86_64: compiler_fence + cpuid — the cross-modifying-code barrier.
+        crate::cache::flush_icache_all();
+    }
+
     fn flush_before_make(vaddr: VirtAddr, page_size: usize) -> page_table_generic::PagingResult {
         if page_size > Self::PAGE_SIZE {
             Self::flush(None);
@@ -131,20 +140,25 @@ impl TableMeta for ArchPagingMeta {
 
     fn complete_replaced_leaf(vaddr: VirtAddr) {
         #[cfg(target_arch = "aarch64")]
-        Self::publish_new_mapping(vaddr);
+        {
+            let _ = vaddr;
+            // AArch64 publish_new_mapping always performs the full
+            // instruction synchronization; the leaf config does not matter.
+            crate::asm::publish_new_mapping();
+        }
         #[cfg(not(target_arch = "aarch64"))]
         Self::flush_leaf_batch(core::slice::from_ref(&vaddr));
     }
 
-    fn publish_new_mapping(vaddr: VirtAddr) {
+    fn publish_new_mapping(vaddr: VirtAddr, config: page_table_generic::PteConfigOf<Self>) {
         #[cfg(target_arch = "aarch64")]
         {
-            let _ = vaddr;
+            let _ = (vaddr, config);
             crate::asm::publish_new_mapping();
         }
         #[cfg(target_arch = "riscv64")]
         {
-            let _ = vaddr;
+            let _ = (vaddr, config);
             // An absent install can publish a complete new branch through a
             // formerly invalid non-leaf PTE, which requires rs1=x0.
             Self::flush(None);
@@ -152,7 +166,12 @@ impl TableMeta for ArchPagingMeta {
         #[cfg(not(any(target_arch = "aarch64", target_arch = "riscv64")))]
         {
             Self::flush_batch(core::slice::from_ref(&vaddr));
-            crate::cache::flush_icache_all();
+            // Cross-modifying-code barrier only when the published bytes can
+            // enter the instruction stream: a data mapping cannot contribute
+            // stale instructions, so it needs no serializing CPUID.
+            if Self::P::config_is_executable(&config) {
+                crate::cache::flush_icache_all();
+            }
         }
     }
 }
