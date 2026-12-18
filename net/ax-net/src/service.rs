@@ -274,7 +274,22 @@ impl NetControl {
                 // to 127.0.0.1 can still resolve 10.0.2.15 and vice versa.
                 // Rule sources are always local interface addresses, so this
                 // fallback can never match a remote destination.
-                routes.select_route_for_source(dst_addr, dst_addr)
+                routes
+                    .select_route_for_source(dst_addr, dst_addr)
+                    .filter(|route| {
+                        // The fallback obeys the same reachability rule as the
+                        // primary path: a self-route on a DOWN interface is not
+                        // usable.  Filtering here keeps the debug_asserts below
+                        // true invariants instead of letting them crash when a
+                        // lookup would otherwise route through a down interface.
+                        state
+                            .interfaces
+                            .iter()
+                            .find(|interface| interface.id == route.interface_id)
+                            .is_some_and(|interface| {
+                                interface.flags.contains(InterfaceFlags::UP)
+                            })
+                    })
             })
             .ok_or(NetError::NoSuchDeviceOrAddress)?;
         if let Some(interface) = state

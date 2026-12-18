@@ -985,10 +985,15 @@ fn dispatch_unicast_packet(
     // this the lookup below only matches rules whose `src` equals the source, so
     // a packet bound to 127.0.0.1 but destined to 10.0.2.15 (or the reverse)
     // finds no route and is dropped or leaked out of a physical NIC.
-    let lo_dev = devices
-        .iter()
-        .flatten()
-        .position(|device| device.interface_id == InterfaceId::LOOPBACK);
+    // Resolve the loopback device to its real `devices` slot.  `Rule::dev` is
+    // a slot index (holes left by `remove_device` included, see
+    // `loopback_endpoint()` / `device_index_for_interface_id()`), while
+    // `flatten().position()` counts only live devices and yields a smaller,
+    // wrong number as soon as a hole sits before the loopback entry.
+    let lo_dev = devices.iter().position(|slot| {
+        slot.as_ref()
+            .is_some_and(|device| device.interface_id == InterfaceId::LOOPBACK)
+    });
     let route = {
         let routes = table.read();
         let Some(route) = lo_dev
@@ -2107,6 +2112,84 @@ mod tests {
     /// loopback-only fallback (when the source address also has no covering
     /// route) is not exercised here — it requires a loopback device — but
     /// was removed together with the source-route path.
+    #[test]
+    fn remove_device_leaves_hole_and_dispatch_delivers_local_to_loopback() {
+        use smoltcp::{iface::SocketSet, storage::PacketMetadata};
+
+        // Mirrors the shape `Router::remove_device` leaves behind: slot 0 is a
+        // `None` hole while the loopback device keeps its real (uncompacted)
+        // slot index 1, which is what `Rule::dev` stores.
+        let mut devices = vec![
+            None,
+            Some(DeviceHandle::new(
+                InterfaceId::LOOPBACK,
+                Box::new(EmptyDevice),
+            )),
+        ];
+
+        let local_addr = IpAddress::Ipv4(Ipv4Address::new(10, 0, 2, 15));
+        let mut route_table = RouteTable::new();
+        // Local /32 self route for the loopback address (dev = real slot 1).
+        route_table.add_rule(Rule::new(
+            ipv4_cidr(Ipv4Address::new(10, 0, 2, 15), 32),
+            None,
+            1,
+            InterfaceId::LOOPBACK,
+            local_addr,
+            10,
+        ));
+        // Default route still pointing at the removed NIC's hole (dev = 0).
+        route_table.add_rule(Rule::new(
+            ipv4_cidr(Ipv4Address::new(0, 0, 0, 0), 0),
+            Some(IpAddress::Ipv4(Ipv4Address::new(10, 0, 0, 1))),
+            0,
+            IF0,
+            SRC0,
+            100,
+        ));
+        let shared_table: SharedRouteTable = Arc::new(RawSpinRwLock::new(route_table));
+
+        let mut rx_buffer: RouterPacketBuffer =
+            PacketBuffer::new(vec![PacketMetadata::EMPTY; 1], vec![0u8; super::STANDARD_MTU]);
+        let mut sockets = SocketSet::new(vec![]);
+        let packet = [0u8; 64];
+
+        // A packet aimed at the loopback /32 must be delivered locally even
+        // though a `None` hole sits before the loopback slot. With the old
+        // `flatten().position()` scan the hole shifted the loopback index to
+        // 0, the default rule was mistaken for a local route, and the packet
+        // was dropped on the hole instead of being looped back.
+        let outcome = dispatch_unicast_packet(
+            &mut rx_buffer,
+            &mut devices,
+            &shared_table,
+            local_addr,
+            local_addr,
+            &packet,
+            &mut sockets,
+        );
+        assert_eq!(outcome, DispatchOutcome::Consumed(true));
+        let (_meta, received) = rx_buffer
+            .dequeue()
+            .expect("local packet must reach the loopback RX buffer");
+        assert_eq!(received.len(), packet.len());
+
+        // Remote traffic must not be hijacked into the loopback path: the
+        // default rule's `dev` (0) names a removed hole, so the packet is
+        // dropped there and the loopback RX buffer stays empty.
+        let outcome = dispatch_unicast_packet(
+            &mut rx_buffer,
+            &mut devices,
+            &shared_table,
+            SRC0,
+            IpAddress::Ipv4(Ipv4Address::new(203, 0, 113, 10)),
+            &packet,
+            &mut sockets,
+        );
+        assert_eq!(outcome, DispatchOutcome::Consumed(false));
+        assert!(rx_buffer.dequeue().is_err());
+    }
+
     #[test]
     fn no_route_does_not_count_interface_tx_dropped() {
         use smoltcp::{iface::SocketSet, storage::PacketMetadata};
