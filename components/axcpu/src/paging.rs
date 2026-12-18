@@ -150,6 +150,9 @@ impl TableMeta for ArchPagingMeta {
             Self::flush(None);
         }
         #[cfg(not(any(target_arch = "aarch64", target_arch = "riscv64")))]
-        Self::flush_batch(core::slice::from_ref(&vaddr));
+        {
+            Self::flush_batch(core::slice::from_ref(&vaddr));
+            crate::cache::flush_icache_all();
+        }
     }
 }
