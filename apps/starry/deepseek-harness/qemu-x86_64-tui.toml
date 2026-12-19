@@ -1,0 +1,46 @@
+args = [
+    "-machine",
+    "q35,accel=kvm:tcg",
+    # DSH loads Koffi for shell commands. Its musl binary uses SSE4.1.
+    "-cpu", "Nehalem",
+    "-nographic",
+    "-m",
+    "2G",
+    "-device",
+    "nvme,drive=disk0,serial=tgoskits,max_ioqpairs=64,msix_qsize=65",
+    "-drive",
+    "id=disk0,if=none,format=raw,file=${workspace}/target/axbuild/rootfs/rootfs-x86_64-dsh.img",
+    "-device",
+    "virtio-net-pci,netdev=net0",
+    "-netdev",
+    "user,id=net0",
+]
+uefi = true
+to_bin = true
+fail_regex = ['failed to prepare page fault', '(?i)\bpanic(?:ked)?\b', '(?m)^DSH_TUI_FAILED\s*$']
+timeout = 2000
+
+[rootfs_preparation]
+mode = "app-owned"
+builder = "build-rootfs.sh"
+target_arch = "x86_64"
+
+[[shell_check_steps]]
+shell_prefix = "root@starry:"
+shell_cmd = "node /opt/deepseek-harness/task-smoke.mjs --tui || echo DSH_''TUI_FAILED"
+success_regex = ['DeepSeek Harness  \|  /new  /exit']
+
+[[shell_check_steps]]
+shell_prefix = "dsh>"
+shell_cmd = "remember"
+success_regex = ['Assistant: [0-9a-f-]{36}']
+
+[[shell_check_steps]]
+shell_prefix = "dsh>"
+shell_cmd = "recall"
+success_regex = ['Assistant: context restored']
+
+[[shell_check_steps]]
+shell_prefix = "dsh>"
+shell_cmd = "/exit"
+success_regex = ['(?m)^DSH_TUI_PASSED\s*$']

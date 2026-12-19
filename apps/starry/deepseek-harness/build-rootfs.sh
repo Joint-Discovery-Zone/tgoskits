@@ -34,7 +34,7 @@ debugfs -R 'cat /etc/resolv.conf' "$base" > "$root/etc/resolv.conf"
 test -s "$root/etc/resolv.conf"
 chmod 0700 "$root/root"
 cp -a "$STARRY_OVERLAY_DIR"/{opt,etc} "$root/"
-install -m0755 "$STARRY_OVERLAY_DIR"/usr/bin/dsh "$root/usr/bin/"
+install -m0755 "$STARRY_OVERLAY_DIR"/usr/bin/dsh{,-tui} "$root/usr/bin/"
 test -x "$root/bin/bash"
 test -x "$root/usr/bin/node"
 

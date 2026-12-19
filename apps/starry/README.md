@@ -38,6 +38,16 @@ Example:
 cargo xtask starry app board -t benchmark/orangepi-5-plus-uvc
 ```
 
+## DeepSeek Harness
+
+[DeepSeek Harness](deepseek-harness/README.md) 在 StarryOS x86_64 上运行官方
+`@deepseek-ai/dsh`。默认检查版本、帮助和进程标题。可单独选择本地模型驱动的
+单次任务、终端多轮会话和 Web 登录检查。首次制镜需要宿主机提供 npm。
+
+```bash
+cargo xtask starry app qemu -t deepseek-harness --arch x86_64
+```
+
 ## Network throughput
 
 网络吞吐基准位于 `benchmarks/starry/network-throughput`，通过 ostool-server 的

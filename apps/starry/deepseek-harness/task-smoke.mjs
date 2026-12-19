@@ -8,6 +8,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+const interactive = process.argv[2] === '--tui';
 const root = await mkdtemp(join(tmpdir(), 'dsh-task-'));
 const nonce = randomUUID();
 const program = "console.log(require('node:fs').readFileSync('input.txt', 'utf8').toUpperCase())\n";
@@ -51,6 +52,16 @@ const server = createServer(async (req, res) => {
         const { model, messages, tools } = JSON.parse(body);
         const last = messages.at(-1).content;
         assert.ok(tools?.length, 'expected DSH agent request with tools');
+        if (interactive) {
+            assert.ok(step < 2);
+            assert.ok(JSON.stringify(last).includes(step ? 'recall' : 'remember'));
+            if (step) {
+                assert.ok(messages.some(m => m.role === 'assistant' && JSON.stringify(m.content).includes(nonce)));
+            }
+            reply(res, model, null, step ? 'context restored' : nonce);
+            step++;
+            return;
+        }
         assert.ok(step <= calls.length);
         if (step > 0) {
             const result = last.find(block => block.type === 'tool_result');
@@ -80,7 +91,7 @@ try {
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
     // The isolated loopback fixture supplies a fixed command. No external model or user key.
-    const child = spawn('dsh', [
+    const child = spawn(interactive ? 'dsh-tui' : 'dsh', interactive ? [] : [
         'headless', '--json', '--permission-mode', 'danger-full-access',
         'Read input.txt, write a Node program to uppercase its contents and run it to produce result.txt.',
     ], {
@@ -90,22 +101,26 @@ try {
             DEEPSEEK_BASE_URL: `http://127.0.0.1:${server.address().port}`,
             DEEPSEEK_API_KEY: 'local-test',
         },
-        stdio: ['ignore', 'pipe', 'inherit'],
-        timeout: 900_000,
+        stdio: interactive ? 'inherit' : ['ignore', 'pipe', 'inherit'],
+        timeout: interactive ? 1_800_000 : 900_000,
         killSignal: 'SIGKILL',
     });
     let output = '';
-    child.stdout.setEncoding('utf8').on('data', chunk => { output += chunk; });
+    child.stdout?.setEncoding('utf8').on('data', chunk => { output += chunk; });
     const [code, signal] = await once(child, 'close');
     assert.equal(code, 0, signal ?? output.slice(-1200));
-    assert.equal(step, 4);
-    const final = JSON.parse(output.trim().split('\n').at(-1));
-    assert.equal(final.type, 'final');
-    assert.equal(final.text, 'task complete');
-    assert.equal(await readFile(join(root, 'run.cjs'), 'utf8'), program);
-    assert.equal(await readFile(join(root, 'result.txt'), 'utf8'), nonce.toUpperCase() + '\n');
+    if (interactive) {
+        assert.equal(step, 2);
+    } else {
+        assert.equal(step, 4);
+        const final = JSON.parse(output.trim().split('\n').at(-1));
+        assert.equal(final.type, 'final');
+        assert.equal(final.text, 'task complete');
+        assert.equal(await readFile(join(root, 'run.cjs'), 'utf8'), program);
+        assert.equal(await readFile(join(root, 'result.txt'), 'utf8'), nonce.toUpperCase() + '\n');
+    }
 } finally {
     server.close();
     await rm(root, { recursive: true, force: true });
 }
-console.log('DSH_TASK_PASSED');
+console.log(interactive ? 'DSH_TUI_PASSED' : 'DSH_TASK_PASSED');

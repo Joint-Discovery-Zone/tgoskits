@@ -26,3 +26,81 @@ cargo xtask starry app qemu -t deepseek-harness --arch x86_64 \
 ```
 
 该检查验证协议和工具执行，不评价真实模型的决策。StarryOS 环境未提供 DSH 默认 Shell 沙箱所需的后端。只有固定的本地模型任务显式使用 `danger-full-access`，工作目录和 DSH 状态都在临时目录，子进程使用测试密钥。不要把此权限授予不受信任的模型或任务。
+
+### 1.3 终端多轮会话
+
+该版本没有内置 `tui` 配置。[dsh-tui](tui.mjs) 把输入交给 `dsh headless --json`，从完成事件保存会话 ID，下一轮用 `--session-id` 恢复。[终端配置](qemu-x86_64-tui.toml) 通过串口发送两轮输入。只有第二次模型请求包含第一次回答的随机值，终端显示 `context restored` 并正常退出，才会报告 `DSH_TUI_PASSED`。
+
+```bash
+cargo xtask starry app qemu -t deepseek-harness --arch x86_64 \
+  --qemu-config qemu-x86_64-tui.toml
+```
+
+每轮都会重新启动 DSH。没有 KVM 时 QEMU 使用 TCG，加载插件可能需要数分钟。每次只启动一项检查可以减少模拟器之间的资源争用。测试的两轮输入分别为 `remember` 和 `recall`，随后发送 `/exit`。
+
+## 2. 手动使用
+
+[交互配置](qemu-x86_64-web.toml) 保留 StarryOS 串口。进入 `root@starry:` 提示符后，可以直接运行 `dsh --help` 或使用下文的在线命令。按 Ctrl+A 再按 X 退出 QEMU。
+
+```bash
+cargo xtask starry app qemu -t deepseek-harness --arch x86_64 \
+  --qemu-config qemu-x86_64-web.toml
+```
+
+### 2.1 真实模型
+
+在客户机内先执行 `bash`，再逐行输入后续命令。等待密钥提示出现后单独输入个人密钥，Bash 会关闭回显。使用独立工作目录，避免把密钥写进 TOML、镜像或命令历史。在线请求会向服务商发送任务和相关上下文，可能产生费用。
+
+```bash
+bash
+work=$(mktemp -d /tmp/dsh-work.XXXXXXXX) && cd "$work"
+read -rsp 'DeepSeek API key: ' DEEPSEEK_API_KEY && echo
+export DEEPSEEK_API_KEY
+dsh headless 'Write a short hello.js using the write tool and read it back.'
+cat hello.js
+dsh-tui
+```
+
+[dsh 启动器](dsh.sh) 原样传递上游参数。终端支持 `/new` 开始新会话、`/exit` 退出。默认权限下 Shell 可能因缺少沙箱而拒绝执行。仅在无敏感数据的隔离测试虚拟机中，确认接受模型能执行任意客户机命令的风险后，才使用下列单次任务。完成所有在线操作后，执行 `unset DEEPSEEK_API_KEY` 清除变量。
+
+```bash
+printf 'starry\n' > input.txt
+dsh headless --permission-mode danger-full-access \
+  'Read input.txt. Write run.cjs to uppercase the file contents. Run node run.cjs > result.txt with Bash and read the result back.' &&
+test "$(cat result.txt)" = STARRY && echo DSH_LIVE_RESULT_OK
+```
+
+### 2.2 浏览器访问
+
+在 QEMU 所在机器上，[交互配置](qemu-x86_64-web.toml) 将本机回环端口 3080 转发到客户机。客户机启动后运行以下命令，并在浏览器打开输出的完整登录链接。链接包含一次性令牌，请勿分享。
+
+```sh
+dsh web --no-open --host 10.0.2.15 --port 3080 --public-url http://127.0.0.1:3080/
+```
+
+如果 QEMU 在 Docker 内，容器的回环地址仅容器自己可用。要从宿主机浏览器访问，可在容器内复制该配置到临时文件，将 `hostfwd` 的监听地址改为 `0.0.0.0`，以 `--qemu-config` 传入该文件的绝对路径，并确保 Docker 仅向宿主机 `127.0.0.1` 发布 3080 端口。
+
+## 3. 故障排查
+
+镜像准备和 DSH 运行分属不同阶段。先查 `DSH: prepared` 或 `DSH: reusing`、内核启动和具体测试标记，再决定是否需要重建镜像。
+
+### 3.1 Bash 工具触发 SIGILL
+
+锁文件中的 Koffi musl 二进制使用 SSE4.1 的 `pinsrq` 指令。QEMU 默认的 `qemu64` 在加载该模块时会抛出非法指令异常，表现为读写工具成功而 Bash 工具中断。各配置统一选用支持该指令的 `Nehalem`。手动调整 CPU 型号后，请重新执行离线检查和单次工具任务。
+
+### 3.2 Web 登录检查
+
+[Web 检查](web-smoke.mjs) 单独验证 Bash、登录令牌交换、Cookie、首页和 JavaScript 资源。服务绑定客户机回环地址和动态端口，无需宿主机转发。通过时输出 `DSH_WEB_PASSED`。
+
+```bash
+cargo xtask starry app qemu -t deepseek-harness --arch x86_64 \
+  --qemu-config qemu-x86_64-smoke.toml
+```
+
+脚本分别报告进程提前关闭输出和等待登录 URL 超过 900 秒。若先看到 `failed to prepare page fault`，保留地址、页大小、访问权限及 VMA 信息以定位内核故障。进程启动布局还可用 `cargo xtask starry test qemu --arch x86_64 -c qemu/system/test-proc-environ` 单独检查。
+
+### 3.3 镜像缓存
+
+[构建脚本](build-rootfs.sh) 通过 `app-owned` 模式生成独立的 `rootfs-x86_64-dsh.img`，保留原始 Alpine 镜像。在 Linux 临时目录中安装依赖后，脚本恢复客户机 DNS 配置，再用 `mke2fs -d` 一次写入整个目录，避免逐文件跨宿主机挂载点传输。镜像的逻辑大小为 5 GiB，临时目录和目标目录需要预留足够空间。
+
+基础镜像的大小或修改时间、安装脚本、依赖清单、锁文件或客户机脚本内容变化时，下一次启动会重新制镜。需要更新 Alpine 软件包时，可在命令前加 `DSH_REBUILD=1`。交互模式也使用快照，关机前应另行保存需要保留的输出。
