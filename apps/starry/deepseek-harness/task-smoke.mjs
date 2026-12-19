@@ -3,17 +3,25 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, statfs, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const interactive = process.argv[2] === '--tui';
-const root = await mkdtemp(join(tmpdir(), 'dsh-task-'));
+// Starry mounts tmpfs on /tmp. Exercise the ext4 version guard on the root disk.
+const base = interactive ? tmpdir() : '/var/tmp';
+if (!interactive) {
+    await mkdir(base, { recursive: true, mode: 0o1777 });
+    assert.equal((await statfs(base)).type, 0xef53, 'task workspace must be on ext4');
+}
+const root = await mkdtemp(join(base, 'dsh-task-'));
 const nonce = randomUUID();
+const edited = `edited-${nonce}`;
 const program = "console.log(require('node:fs').readFileSync('input.txt', 'utf8').toUpperCase())\n";
 const calls = [
     ['read', { file_path: 'input.txt' }],
+    ['edit', { file_path: 'input.txt', old_string: nonce, new_string: edited }],
     ['write', { file_path: 'run.cjs', content: program }],
     ['bash', { description: 'Run the generated program', command: 'node run.cjs > result.txt && cat result.txt' }],
 ];
@@ -69,7 +77,7 @@ const server = createServer(async (req, res) => {
             assert.equal(result.tool_use_id, `call_${step - 1}`);
             assert.ok(!result.is_error, JSON.stringify(result));
             if (step === 1) assert.ok(JSON.stringify(result).includes(nonce));
-            if (step === 3) assert.ok(JSON.stringify(result).includes(nonce.toUpperCase()));
+            if (step === calls.length) assert.ok(JSON.stringify(result).includes(edited.toUpperCase()));
         }
         const call = calls[step];
         if (call) assert.ok(tools.some(tool => tool.name === call[0]), tools.map(t => t.name).join(','));
@@ -93,7 +101,7 @@ try {
     // The isolated loopback fixture supplies a fixed command. No external model or user key.
     const child = spawn(interactive ? 'dsh-tui' : 'dsh', interactive ? [] : [
         'headless', '--json', '--permission-mode', 'danger-full-access',
-        'Read input.txt, write a Node program to uppercase its contents and run it to produce result.txt.',
+        'Read input.txt, prefix its contents with "edited-", then write and run a Node program to uppercase the edited file into result.txt.',
     ], {
         cwd: root,
         env: {
@@ -112,12 +120,13 @@ try {
     if (interactive) {
         assert.equal(step, 2);
     } else {
-        assert.equal(step, 4);
+        assert.equal(step, calls.length + 1);
         const final = JSON.parse(output.trim().split('\n').at(-1));
         assert.equal(final.type, 'final');
         assert.equal(final.text, 'task complete');
+        assert.equal(await readFile(join(root, 'input.txt'), 'utf8'), edited);
         assert.equal(await readFile(join(root, 'run.cjs'), 'utf8'), program);
-        assert.equal(await readFile(join(root, 'result.txt'), 'utf8'), nonce.toUpperCase() + '\n');
+        assert.equal(await readFile(join(root, 'result.txt'), 'utf8'), edited.toUpperCase() + '\n');
     }
 } finally {
     server.close();

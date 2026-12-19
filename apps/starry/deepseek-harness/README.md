@@ -18,7 +18,7 @@ cargo xtask starry app qemu -t deepseek-harness --arch x86_64
 
 ### 1.2 单次工具任务
 
-[任务配置](qemu-x86_64-task.toml) 启动 [task-smoke.mjs](task-smoke.mjs)，在客户机回环地址提供 Messages 流式接口。固定响应依次要求真实的 `dsh headless` 读取随机文件、写出 Node 程序、用 Bash 运行程序。脚本核对回传的工具结果、程序内容和输出文件，再报告 `DSH_TASK_PASSED`。
+[任务配置](qemu-x86_64-task.toml) 启动 [task-smoke.mjs](task-smoke.mjs)，在客户机回环地址提供 Messages 流式接口。测试在 `/var/tmp` 下创建工作目录并确认它位于 ext4。模型响应依次要求真实的 `dsh headless` 读取 `input.txt`、用 `edit` 给原文件加上前缀、写出 Node 程序，再用 Bash 执行。DSH 把 `ctime` 纳入文件版本，普通读取若改变它，就可能导致编辑被拒绝。脚本核对工具结果、编辑后的原文件、程序和输出文件，再报告 `DSH_TASK_PASSED`。
 
 ```bash
 cargo xtask starry app qemu -t deepseek-harness --arch x86_64 \
