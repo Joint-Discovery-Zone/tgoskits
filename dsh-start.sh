@@ -112,6 +112,8 @@ PYEOF
 
   cat > "$HELPER_DIR/poll.sh" <<'SHEOF'
 #!/bin/sh
+# NOTE: POSIX sh only auto-expands $1..$9; fields >=10 need ${10} braces
+# (the old $10 form expanded as $1+'0' -> bogus majflt=R0 utime=R2 ...).
 # node startup sampler (node-startup-seg): 0.2s samples of stat/syscall/wchan/io
 # timestamps from /proc/uptime (aligned with kernel printk t=)
 P="$1"
@@ -125,7 +127,7 @@ while kill -0 "$P" 2>/dev/null; do
   SC=$(cut -d' ' -f1 /proc/$P/syscall 2>/dev/null | tr -d '\n')
   WC=$(cat /proc/$P/wchan 2>/dev/null | tr -d '\n')
   RB=$(grep '^read_bytes' /proc/$P/io 2>/dev/null | cut -f2 | tr -d '\n')
-  echo "$(U) minflt=$8 majflt=$10 utime=$12 stime=$13 vsize=$21 rss=$22 sys=$SC wchan=$WC iorb=$RB" >> "$OUT"
+  echo "$(U) minflt=${8} majflt=${10} utime=${12} stime=${13} vsize=${21} rss=${22} sys=$SC wchan=$WC iorb=$RB" >> "$OUT"
   sleep 0.2
 done
 echo "POLLER_EXIT $(U)" >> "$OUT"
@@ -281,7 +283,9 @@ fi
 # ------------------------------------------------------------------ build
 echo "[1/6] Build kernel..."
 if [ "$DO_BUILD" = 1 ]; then
-  cargo xtask starry build --arch x86_64
+  # BUILD_XTRA: optional extra args, e.g. "-c /tmp/loginfo.toml" (mm-ab)
+  # shellcheck disable=SC2086
+  cargo xtask starry build --arch x86_64 ${BUILD_XTRA:-}
 else
   echo "  (skipped: --no-build)"
 fi
