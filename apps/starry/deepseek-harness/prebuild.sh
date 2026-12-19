@@ -31,3 +31,4 @@ test -f "$install_dir/node_modules/node-addon-require-builtin-linux-x64-musl/pre
 
 install -Dm0755 "$app_dir/dsh.sh" "$overlay/usr/bin/dsh"
 install -m0644 "$app_dir/web-smoke.mjs" "$install_dir/"
+install -m0644 "$app_dir/task-smoke.mjs" "$install_dir/"

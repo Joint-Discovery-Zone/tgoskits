@@ -1,0 +1,31 @@
+args = [
+    "-machine",
+    "q35,accel=kvm:tcg",
+    # DSH loads Koffi for shell commands. Its musl binary uses SSE4.1.
+    "-cpu", "Nehalem",
+    "-nographic",
+    "-m",
+    "2G",
+    "-device",
+    "nvme,drive=disk0,serial=tgoskits,max_ioqpairs=64,msix_qsize=65",
+    "-drive",
+    "id=disk0,if=none,format=raw,file=${workspace}/target/axbuild/rootfs/rootfs-x86_64-dsh.img",
+    "-device",
+    "virtio-net-pci,netdev=net0",
+    "-netdev",
+    "user,id=net0",
+]
+uefi = true
+to_bin = true
+fail_regex = ['failed to prepare page fault', '(?i)\bpanic(?:ked)?\b', '(?m)^DSH_TASK_FAILED\s*$']
+timeout = 1100
+
+[rootfs_preparation]
+mode = "app-owned"
+builder = "build-rootfs.sh"
+target_arch = "x86_64"
+
+[[shell_check_steps]]
+shell_prefix = "root@starry:"
+shell_cmd = "node /opt/deepseek-harness/task-smoke.mjs || echo DSH_''TASK_FAILED"
+success_regex = ['(?m)^DSH_TASK_PASSED\s*$']

@@ -15,3 +15,14 @@ cargo xtask starry app qemu -t deepseek-harness --arch x86_64
 ```
 
 [默认配置](qemu-x86_64.toml) 用多个参数启动 Node 并设置 `process.title`，覆盖 libuv 对参数字符串布局的依赖。随后加载 Shell 工具依赖的 Koffi 原生模块，检查 `dsh --version` 的准确版本和 `dsh --help` 的用法文本。四项均通过时输出 `DSH_OFFLINE_PASSED`。
+
+### 1.2 单次工具任务
+
+[任务配置](qemu-x86_64-task.toml) 启动 [task-smoke.mjs](task-smoke.mjs)，在客户机回环地址提供 Messages 流式接口。固定响应依次要求真实的 `dsh headless` 读取随机文件、写出 Node 程序、用 Bash 运行程序。脚本核对回传的工具结果、程序内容和输出文件，再报告 `DSH_TASK_PASSED`。
+
+```bash
+cargo xtask starry app qemu -t deepseek-harness --arch x86_64 \
+  --qemu-config qemu-x86_64-task.toml
+```
+
+该检查验证协议和工具执行，不评价真实模型的决策。StarryOS 环境未提供 DSH 默认 Shell 沙箱所需的后端。只有固定的本地模型任务显式使用 `danger-full-access`，工作目录和 DSH 状态都在临时目录，子进程使用测试密钥。不要把此权限授予不受信任的模型或任务。
