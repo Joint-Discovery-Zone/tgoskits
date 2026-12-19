@@ -49,19 +49,9 @@ pub(crate) mod mutation;
 pub(crate) mod objects;
 pub(crate) mod vma;
 
-pub(crate) use self::{
-    domain::PageTableDomain,
-    objects::{FaultPteGuardError, FaultSlotPublication},
-};
 // These are intentionally exported as the new ownership/transaction surface;
 // they are consumed by the migration work as call sites leave the legacy
 // `MappingOperation` facade.
-pub use self::mutation::{
-    AppliedMutation, EvictionResult, MappingDelta, MutationError, MutationGate, MutationReceipt,
-    MutationState, PreparedMutation, PteDelta, PublishEvent, PublishedMutation,
-    PublishedPendingTlb, QuarantineError, QuarantineFailure, ResidentDelta, TlbQuarantine,
-    TlbRange, TlbRequest, VmaDelta,
-};
 use self::{
     accounting::ResidentWatermark,
     backend::{
@@ -73,11 +63,21 @@ use self::{
 pub use self::{
     backend::*,
     lifecycle::*,
+    mutation::{
+        AppliedMutation, EvictionResult, MappingDelta, MutationError, MutationGate,
+        MutationReceipt, MutationState, PreparedMutation, PteDelta, PublishEvent,
+        PublishedMutation, PublishedPendingTlb, QuarantineError, QuarantineFailure, ResidentDelta,
+        TlbQuarantine, TlbRange, TlbRequest, VmaDelta,
+    },
     objects::{
         EvictionError, EvictionLease, FrameLease, MappingGraphError, MappingSlot, MappingSlotKey,
         PageId, PageObject, PageState, RmapSet, SlotState, WritebackError, WritebackLease,
     },
     vma::*,
+};
+pub(crate) use self::{
+    domain::PageTableDomain,
+    objects::{FaultPteGuardError, FaultSlotPublication},
 };
 
 #[cfg(all(test, axtest))]
@@ -6667,14 +6667,19 @@ impl AddrSpace {
         ) {
             Ok(materialization) => Ok(materialization),
             Err(error) => {
+                // Another writer can retire the COW source while preparation
+                // runs without the MM lock. Only diagnose a still-current PTE.
+                if mm_pin.is_some_and(|pin| !pin.lock().page_fault_plan_is_current(plan)) {
+                    return Err(FaultResult::Retry);
+                }
                 if matches!(
                     error,
-                    StarryError::ResourceBusy | StarryError::Vfs(axfs_ng_vfs::VfsError::ResourceBusy)
+                    StarryError::ResourceBusy
+                        | StarryError::Vfs(axfs_ng_vfs::VfsError::ResourceBusy)
                 ) {
                     trace!(
                         "retrying page fault preparation for {:?} ({:?}): {error}",
-                        plan.vaddr,
-                        plan.vma_flags,
+                        plan.vaddr, plan.vma_flags,
                     );
                 } else {
                     warn!(
@@ -6721,8 +6726,7 @@ impl AddrSpace {
         mut plan: PageFaultPlan,
         mm_pin: Option<&MmPin>,
     ) -> Result<PreparedPageFault, FaultResult> {
-        let mut materialization =
-            Self::prepare_fault_materialization(&plan, mm_pin, plan.request)?;
+        let mut materialization = Self::prepare_fault_materialization(&plan, mm_pin, plan.request)?;
         let installed_owner = materialization.owner().and_then(|owner| {
             (owner.transition == PteOwnerTransition::Installed).then_some((
                 owner.va,

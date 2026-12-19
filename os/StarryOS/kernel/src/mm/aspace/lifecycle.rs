@@ -1016,10 +1016,9 @@ impl MmPin {
         match self.state() {
             MmState::Live => Ok(()),
             MmState::Freed => Err(RmapMmLookupError::Gone),
-            MmState::Retiring
-            | MmState::Retired
-            | MmState::Reclaiming
-            | MmState::NeedsRepair => Err(RmapMmLookupError::Busy),
+            MmState::Retiring | MmState::Retired | MmState::Reclaiming | MmState::NeedsRepair => {
+                Err(RmapMmLookupError::Busy)
+            }
         }
     }
 
@@ -1089,6 +1088,7 @@ impl MmPin {
         let prepared = { AddrSpace::prepare_page_fault_with_pin(plan, Some(self)) };
         let prepared = match prepared {
             Ok(prepared) => prepared,
+            Err(FaultResult::Retry) => return FaultResult::Retry,
             Err(result) => {
                 // A competing fault can retire the old COW owner before
                 // preparation looks it up. An error from that obsolete view
@@ -1914,6 +1914,11 @@ mod tests {
         ));
         let current = pin.lock().pt.query(start).unwrap();
         assert!(current.1.contains(MappingFlags::WRITE));
+        // Classify a retired owner before reporting a preparation failure.
+        assert!(matches!(
+            AddrSpace::prepare_fault_materialization(&stale, Some(&pin), stale.request),
+            Err(FaultResult::Retry)
+        ));
         let result = pin.resolve_page_fault_plan(stale, start);
         assert!(
             matches!(result, FaultResult::Retry),
