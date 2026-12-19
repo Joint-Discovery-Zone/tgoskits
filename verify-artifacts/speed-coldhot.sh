@@ -18,12 +18,17 @@ bash "$S/speed-extract.sh" R0
 echo "=== drop_caches $(date +%s.%N) ==="
 sudo sync
 echo "MEM_BEFORE $(date +%s.%N) $(grep -E '^(Cached|Dirty|MemFree|MemAvailable):' /proc/meminfo | tr '\n' ';')" >> "$DROPLOG"
-sudo sh -c 'echo 3 > /proc/sys/vm/drop_caches'
+if sudo sh -c 'echo 3 > /proc/sys/vm/drop_caches' 2>/dev/null; then
+  echo "  cache-drop method: drop_caches"
+else
+  echo "  cache-drop method: posix_fadvise DONTNEED (drop_caches EROFS on this host)"
+  python3 /tmp/evict_cache.py /workspace/tgoskits/target/axbuild/rootfs/rootfs-dsh-live.img /workspace/tgoskits/target/x86_64-unknown-none/release/starryos.bin /workspace/tgoskits/target/x86_64-unknown-none/release/starryos.esp/EFI/BOOT/BOOTX64.EFI /workspace/tgoskits/target/x86_64-unknown-none/release/starryos.vars.fd || true
+fi
 echo "MEM_AFTER  $(date +%s.%N) $(grep -E '^(Cached|Dirty|MemFree|MemAvailable):' /proc/meminfo | tr '\n' ';')" >> "$DROPLOG"
 cat "$DROPLOG"
 
 echo "=== R1 (COLD) $(date +%s.%N) ==="
-bash "$S/speed-run.sh" R1
+EVICT_BEFORE=1 bash "$S/speed-run.sh" R1
 bash "$S/speed-extract.sh" R1
 
 echo "=== R2 (HOT) $(date +%s.%N) ==="

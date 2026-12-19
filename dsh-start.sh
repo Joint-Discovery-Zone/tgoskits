@@ -366,7 +366,7 @@ TOKEN=""
 for i in $(seq 1 72); do
   sleep 10
   guest 'grep -ao "token=[A-Za-z0-9_-]*" /tmp/dsh.log | tail -1'
-  TOKEN=$(grep -ao "token=[A-Za-z0-9_-]*" /tmp/serial_out.log 2>/dev/null | tail -1 | cut -d= -f2)
+  TOKEN=$(grep -ao "token=[A-Za-z0-9_-]*" /tmp/serial_out.log 2>/dev/null | tail -1 | cut -d= -f2) || true
   if [ -n "$TOKEN" ]; then break; fi
 done
 

@@ -1,47 +1,70 @@
 # 启动全链预算表（startup-budget，task=startup-budget，tree=eef2e439d2f4c843）
-# 状态：骨架 + 六路来料对账笔记（SPEED-MM/SPEED-DSH-AUDIT/SPEED-NODE-STATIC/SPEED-MEASURE 已入账）；冷/热二启实测待串口第三窗口后填入
+# 状态：终稿（冷/热三轮 R0/R1/R2 于 2026-12-19 22:24-23:08 跑完，同口径 loginfo+仪表+TCG；§1/§2 已实测回填）
 
 > 环境标注：**全部 TCG（无 KVM）**，`-cpu qemu64` 纯模式，-smp 6，2G 内存，NVMe rootfs（16GiB ext4 img）。
 > **KVM 终审（SPEED-MEASURE §3）：WSL2 嵌套虚拟化未授权（kvm 模块已载但 /dev/kvm open=EPERM，需 Windows .wslconfig `nestedVirtualization=true`+重启 WSL），全部实测跑 TCG。凡绝对毫秒数均按「TCG 实测值」读，不可外推 KVM（TCG 慢 5-20×）；阶段占比/诊断排序不受影响。**
 > 被测：dsh-start.sh @ HEAD 55aa5dcf2（自包含；自带 poll.sh/vmpoll.sh/mmbench.c 仪表与 t_start/t_end/t_ready 打点）。
 > 测量方法：宿主侧 `bash dsh-start.sh` 逐行墙钟时间戳（speed-run.sh）+ guest 侧 /proc/uptime 打点（t_start/spawn、dsh_ts.log listen/token 行、t_ready）+ vmstat pgfault/pgpgin + node 0.2s 采样（minflt/majflt/utime/stime/syscall/wchan）。
 
-## 1. 启动全链预算表（实测列待填：R1 冷 / R2 热）
+## 1. 启动全链预算表（实测 R1 冷 / R2 热；R0 平衡轮全程 800.3s、DSH 段 706.5s 参照；node 段 ±10s=token 轮询粒度）
 
-| 段 | 边界（dsh-start.sh 标记） | 冷启 R1 | 热启 R2 | 占比 | 可压缩性 |
+| 段 | 边界（dsh-start.sh 标记） | 冷启 R1 | 热启 R2 | 占比(R2) | 可压缩性 |
 |---|---|---|---|---|---|
-| [0/6] preflight+helper 生成+koffi guard | 开始→`[1/6]` 前 | | | | debugfs 4 次 dump，秒级；可并行/缓存，压缩空间小 |
-| [1/6] cargo 构建 | `[1/6]`→`[2/6]` | | | | 已知参考 ~24s（增量 cache 热）；可压缩性：增量已优化，冷构建另计 |
-| [2/6] ESP 组装（cp+md5） | `[2/6]`→`[3/6]` | | | | 秒级，不可压缩 |
-| [3/6] QEMU 起 | `[3/6]`→`[4/6]` | | | | 含固定 sleep 4s；可压缩 ~2-4s |
-| [4/6] boot 段（OVMF+内核+OpenRC+shell 探针） | `[4/6]`→`[4.5/6]` | | | | 已知 13-15s（BOOT-VERIFY）；探针循环 5s 粒度有 0-5s 计量噪声 |
-| [4.5/6] 仪表上传（3 文件 heredoc） | `[4.5/6]`→`[5/6]` | | | | 串口传输，秒级 |
-| [5/6] node 段 A：spawn→HTTP listen | t_start→dsh_ts listen 行 | | | | **大头**（已知参考 spawn→listen 226.2s，92%）；三段叠加：模块解析风暴（zod 主导）+文件探测 syscall 风暴+内核 mm（待定案） |
-| [5/6] node 段 B：listen→token 就绪 | listen→token 行/t_ready | | | | 已知参考 5s |
-| smoke（curl GET /?token） | `=== DSH is up`→`[6/6]` | | | | 秒级 |
-| [6/6] gcc+mmbench+base64 回传 | `[6/6]`→脚本结束 | | | | 仪表后处理，可整体裁剪（不属启动链） |
-| **总计**（build→token URL 打印） | | | | 100% | |
+| [0/6] preflight+helper 生成+koffi guard | RUN_START→`[1/6]` | <1 | <1 | ~0% | debugfs 4 次 dump；压缩空间小 |
+| [1/6] cargo 构建 | `[1/6]`→`[2/6]` | 24.4 | 24.7 | 3.0% | 增量已优化（cargo 22-25s）；冷构建另计 |
+| [2/6] ESP 组装 | `[2/6]`→`[3/6]` | 0.05 | 0.04 | ~0% | 不可压缩 |
+| [3/6] QEMU 起 | `[3/6]`→`[4/6]` | 6.0 | 6.0 | 0.7% | 含固定 sleep 4s，可省 ~2-4s |
+| [4/6] boot（OVMF+内核+OpenRC+shell 探针） | `[4/6]`→`[4.5/6]` | 14.0 | 14.0 | 1.7% | 已快（printk t≈7.1s）；探针 5s 粒度 ±5s |
+| [4.5/6] 仪表上传 | `[4.5/6]`→`[5/6]` | 8.0 | 8.0 | 1.0% | 可并入 rootfs 免上传 |
+| [5/6] node 段（spawn→ready） | `[5/6]`→`=== DSH is up` | **682.4** | **730.5** | **89.0%** | **主战场**：三段叠加（§2 终稿§2）；±10s |
+| smoke + [6/6] 仪表后处理 | `=== DSH is up`→RUN_DONE | 218.8* | 38.0* | 4.6% | 非启动链，可整体裁剪 |
+| **总计**（RUN_START→RUN_DONE） | | **953.8** | **821.3** | 100% | |
 
-## 2. 冷/热二启对比（待填）
+## 2. 冷/热二启对比（实测 2026-12-19；冷臂方法=posix_fadvise 逐文件驱逐，见下）
 
 控制变量：
-- 宿主页缓存状态由 `sudo sync + echo 3 > /proc/sys/vm/drop_caches` 显式控制（Cached 前后值记录于 drop_caches.log）；**guest 重启≠宿主缓存冷**——每轮 dsh-start.sh 均完整重启 QEMU/guest，变量只有宿主缓存。
+- 宿主页缓存控制：**/proc/sys/vm/drop_caches 宿主只读（EROFS，root 亦然）**→冷臂改 `os.posix_fadvise(POSIX_FADV_DONTNEED)` 逐文件驱逐 rootfs 镜像+starryos.bin+BOOTX64.EFI+starryos.vars.fd（EVICT_BEFORE=1 于 [3/6] 前执行，实测 Cached 2,544,000→2,077,272 kB）——弱于全局 drop_caches，冷启数字按此口径读；**guest 重启≠宿主缓存冷**——每轮 dsh-start.sh 均完整重启 QEMU/guest，变量只有宿主缓存。
 - guest 磁盘残留对称：R0 平衡轮统一状态；R1 继承 R0、R2 继承 R1，各含一次完整 DSH 运行痕迹。
 - 三轮仪表开销一致（--cpu-prof、pollers），不进冷热比较。
 - TCG 下宿主 CPU 负载波动为噪声源（六路并行任务），如实标注。
 
 | 指标 | R1 冷 | R2 热 | 差值 | 判读 |
 |---|---|---|---|---|
-| node 段 A（spawn→listen） | | | | 若热≪冷 → 文件 fault-in/IO 主因；若无差 → 纯计算/内核 mm 主因 |
-| node 段 B（listen→token） | | | | |
-| banner→ready（t_ready−内核t≈0） | | | | |
-| node minflt / majflt（procstat） | | | | |
-| vmstat pgfault / pgpgin 增量 | | | | |
-| mmbench 各项单价 | | | | 内核 mm 单价应与冷热无关（对照） |
+| node 段（spawn→ready） | 682.4s | 730.5s | −48.1s（冷快 6.6%） | **冷反而快**：方向与 IO/fault-in 假设相反，幅度≈1.2σ（fix-tlb 轮间 σ≈±40s）→ 宿主页缓存/IO 非瓶颈，与 CPU-bound 三段归因一致（n=1/臂，弱结论） |
+| banner→ready（+boot≈14s） | ≈696.4s | ≈744.5s | 同上 | 同上 |
+| node 段 A/B 分段（spawn→listen / listen→token） | 不可测 | 不可测 | — | dsh_ts.log 0 字节（仪表损坏注记 §2.1） |
+| node minflt / majflt（procstat） | 不可测 | 不可测 | — | 同上（procstat.log 0 字节） |
+| vmstat pgfault / pgpgin 增量 | 不可测 | 不可测 | — | 同上（vmstat.log 0 字节） |
+| mmtelemetry 计数器（幸存口径，终值） | invlpg 1.62M / icache 3.36M / sd 240k | invlpg 1.42M / icache 3.02M / sd 280k | ±7% | 两轮同量级=正常轮间波动（R0：1.36M/2.91M/270k）；serialize=0×3 ✓ |
+| mmbench 各项单价 | 不可测（mmbench.log 0 字节） | 不可测 | — | 对照 SPEED-MM-AB before/after 单价（§2.1） |
 
 冷/热预期（SPEED-NODE-STATIC §5 + SPEED-MM）：宿主页缓存冷主要影响文件 fault-in/IO（zod 418MB 物理复制的 68 份、node_modules 1.3GB/94,651 文件、66.9MB 实读）；若冷热差显著 → IO 占比可观；若差小 → 模块编译 CPU（TCG 43×）主导。热启时 host 页缓存已在（R1 刚跑完），预期 R2 的 majflt/短读显著少于 R1。
 
 可选 R3（**已决定归 fix-tlb，不进本序列**）：info 级构建计数器验证轮（mmtelemetry PUB/SD/ISE 对账）；fix-tlb 的 mm-ab「改前」基线轮兼做。
+
+## 2.1 计数器终值、径向对照与仪表损坏注记
+
+**mmtelemetry 计数器终值（三轮，guest uptime 末值；grep 口径幸存）**：
+
+| 轮 | invlpg | batches | leafbatches | serialize | icache | sd shootdowns | sd pages | avg_cyc |
+|---|---|---|---|---|---|---|---|---|
+| R0 平衡 | 1,360,000 | 788,884 | 571,116 | 0（exec 0） | 2,908,678 | 270,000 | 8,031,184 | 1,633,248 |
+| R1 冷 | 1,620,000 | 946,529 | 673,471 | 0（exec 0） | 3,359,578 | 240,000 | 8,155,077 | 1,632,604 |
+| R2 热 | 1,420,000 | 830,161 | 589,839 | 0（exec 0） | 3,019,057 | 280,000 | 7,715,432 | 1,666,981 |
+
+与 SPEED-MM-AB after（invlpg 1.72M / batches 1,010,543 / leafbatches 718,840 / icache 3.58-3.59M / sd 峰 230k）同量级 ✓；serialize=0×3=fix2 EXEC 门控语义在位。
+
+**径向对照（spawn→ready，同口径 loginfo+仪表+TCG）**：
+
+| 组 | 各值（s） | 中位 |
+|---|---|---|
+| SPEED-MM-AB before×3（内核 9c6f0e17） | 766.5 / 790.4 / 750.7 | 766.5 |
+| SPEED-MM-AB after×3（内核 641c0378） | 706.2 / 730.4 / 790.2 | 730.4 |
+| 本系列 R1/R0/R2（内核 641c0378） | 682.4 / 706.5 / 730.5 | 706.5 |
+
+→ 本系列三值落在 after 分布内、低于 before 中位（−60s/−7.8%），**同口径径向一致** ✓。mmbench 单价（SPEED-MM-AB，before→after）：mprotect_rt_2p_10k 321.7→330.7µs（+2.8%，fix1 预查开销嫌疑）；mprotect_512MB_200rt 0.75→0.68ms（−9.3%，fix2 命中）；mmap_unmap_1p_10k 263.7→262.0µs（平）；faultin_64MB 199.9→230.9µs（+15.5%，query_occupied 多一次页表 walk）。
+
+**仪表损坏注记（本轮重要环境发现）**：AX_LOG=Info 构建下 SIGPROF 内核日志（starry_kernel::task::signal:722，~30Hz）与 console 输出同串口行交错（实证半截行 `cho MMBENCH_EXIT_$?;`；FILEMARK_t_start=0 而 ENDMARK_t_ready=1=随机行丢失）→ **FILEMARK/base64 回传协议被摧毁**：procstat/vmstat/dsh_ts/mmbench/t_start/t_end/t_ready 全部 0 字节，且 MMBENCH_EXIT 等待 grep 自匹配碎行（R0/R2 的 [6/6] 38s 为假快路径，R1 218.8s 才是真跑）。幸存：counters.txt（grep 口径）+ 宿主侧墙钟阶段戳。**后果**：spawn→listen 与 listen→token 分段本轮不可测，node 段用 spawn→ready 合并口径（±10s）。未来修复：guest 开机 `dmesg -n 3` 降 console 噪声或改走网络采集仪表数据。
 
 ## 3. 旧内核 ~60s 基线溯源
 
@@ -61,7 +84,7 @@
 2. 「vCPU 采样 1.07 核」混杂 idle 烧核（TCG idle 恒烧 ~1 宿主核）与 JS/内核缺页；
 3. BOOT-VERIFY「启动期 utime+stime ≈8% 单核」vs「1.07 核全程」互斥——**poll.sh 字段疑点已结案（双方一致）**：字段序号核算正确（${8}=minflt(10)、${10}=majflt(12)、${12}=utime(14)、${13}=stime(15) 对齐无误），且 futex-dig 实证真 bug 是 POSIX sh `$10` 不带花括号展开成 `$1`+字面量 `0`（旧日志 majflt=R0/utime=R2 的 R=state 字符实锤），已修花括号（/tmp/poll.sh + dsh-start.sh:113-131 内嵌段）并自检对账全绿（utime+stime=02:39:45==ps TIME+）。**剩余**：8% vs 1.07 核主体分歧（口径窗口/单位不同）待阶段②分进程数据定案；
 4. 历史报告三处「KVM」判读勘误：INTEGRATE2-FINAL-REPORT.md:11、BOOT-VERIFY.md:16、INTEGRATE2-REPORT.md:56——实测环境为 **TCG**（/dev/kvm 不存在，全部 /tmp/qemu*.log 均 `falling back to tcg`）；
-5. **1.3M 缺页归因分歧（新）**：guest vmstat pgfault 1.3M×66µs≈86s vs 宿主 node 自身 minflt 154,063→≈10s——1.3M 含轮询 curl/bash/杂项，**mm 段标注「待分进程定案（区间 10-86s）」**（net-route 阶段② /proc/PID/stat minflt 定案；判定规则：Δwall≫ΔCPU 且 minflt 平=等待；minflt 线涨=mm 主导）。
+5. **1.3M 缺页归因分歧（新）**：guest vmstat pgfault 1.3M×66µs≈86s vs 宿主 node 自身 minflt 154,063→≈10s——1.3M 含轮询 curl/bash/杂项，**mm 段原标「待分进程定案（区间 10-86s）」；**2026-12-19 晚 SPEED-MM-AB A/B 实测：三修复仅回收 ≈2-5%（fix1≈0、fix2≈−2~3%），86-91s 为理想全价高估，区间上界大幅下修**（终稿见 SPEED-FINAL-REPORT §2③）**（net-route 阶段② /proc/PID/stat minflt 定案；判定规则：Δwall≫ΔCPU 且 minflt 平=等待；minflt 线涨=mm 主导）。
 
 ## 5. 六路来料对账笔记（本节随来料滚动更新）
 
