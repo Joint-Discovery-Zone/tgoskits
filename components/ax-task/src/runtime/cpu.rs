@@ -110,8 +110,13 @@ pub fn idle_current_cpu_once() -> Result<(), TaskError> {
         }
         may_wait
     };
+    crate::runtime::idle_telemetry::count_idle(may_wait);
     if may_wait {
+        let t0 = crate::runtime::idle_telemetry::rdtsc();
         task_runtime::wait_for_interrupt();
+        crate::runtime::idle_telemetry::count_wfi(
+            crate::runtime::idle_telemetry::rdtsc().wrapping_sub(t0),
+        );
     }
     Ok(())
 }

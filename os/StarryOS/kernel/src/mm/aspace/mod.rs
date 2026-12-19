@@ -1827,6 +1827,7 @@ impl AddrSpace {
                         live_targets,
                         range.start,
                         range.size,
+                        range.exec_related,
                     )
                     .map_err(Self::map_tlb_shootdown_error)?;
                 }
@@ -6200,8 +6201,17 @@ impl AddrSpace {
         // while another CPU executes it would keep the stale translation and
         // fault on the old permission. Publish the whole protected range to
         // every CPU that may have it loaded.
+        //
+        // mm-ab fix2: only an old-or-new executable protection change needs
+        // the cross-modifying-code serialization on every CPU. Data-only
+        // changes still invalidate translations everywhere but skip that
+        // serialization.
+        let exec_related = flags.contains(MappingFlags::EXECUTE)
+            || protection_preimage
+                .iter()
+                .any(|leaf| leaf.flags.contains(MappingFlags::EXECUTE));
         if let Some(tlb_range) = TlbRange::new(start, size) {
-            mutation.add_tlb_range(tlb_range);
+            mutation.add_tlb_range(tlb_range.with_exec_related(exec_related));
         }
         let split_slots = splits
             .iter()
@@ -6910,6 +6920,7 @@ impl AddrSpace {
                 live_targets,
                 range.start,
                 range.size(),
+                true,
             )
             .is_err()
         {

@@ -280,11 +280,26 @@ impl Backend {
             false // Populated mappings should not trigger page faults.
         } else {
             // Allocate a physical frame lazily and map it to the fault address.
+            //
+            // mm-ab fix1: a brand-new lazy mapping replaces a retained
+            // non-present leaf. x86_64 never caches a translation for a
+            // non-present entry, and `handle_page_fault` completes every
+            // pending shootdown before this publishes (the
+            // `retry_tlb_quarantine` gate), so no CPU can hold a stale entry
+            // and the all-CPU shootdown is skipped for it. A previously
+            // present leaf keeps the full flush, as do non-x86 targets
+            // (conservative).
+            let replaced_present =
+                matches!(pt.query_occupied(vaddr), Ok((entry, _)) if entry.present());
             remap_frame_or_dealloc(
                 alloc_frame(true, UsageKind::VirtMem),
                 |frame| pt.remap_page(vaddr, frame, orig_flags).is_ok(),
                 dealloc_frame,
-                |_| gather.invalidate(vaddr.align_down_4k(), PAGE_SIZE_4K),
+                |_| {
+                    if replaced_present || !cfg!(target_arch = "x86_64") {
+                        gather.invalidate(vaddr.align_down_4k(), PAGE_SIZE_4K);
+                    }
+                },
             )
         }
     }

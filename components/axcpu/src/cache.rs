@@ -127,7 +127,7 @@ pub mod mmtelemetry {
     static ISE: AtomicU64 = AtomicU64::new(0);
     static PUB: AtomicU64 = AtomicU64::new(0);
     static PUBX: AtomicU64 = AtomicU64::new(0);
-    static NEXT_REPORT: AtomicU64 = AtomicU64::new(200_000);
+    static NEXT_REPORT: AtomicU64 = AtomicU64::new(20_000);
 
     fn report(kind: &str) {
         log::info!(
@@ -147,7 +147,7 @@ pub mod mmtelemetry {
         let next = NEXT_REPORT.load(Ordering::Relaxed);
         if inv >= next
             && NEXT_REPORT
-                .compare_exchange(next, next + 200_000, Ordering::Relaxed, Ordering::Relaxed)
+                .compare_exchange(next, next + 20_000, Ordering::Relaxed, Ordering::Relaxed)
                 .is_ok()
         {
             report("rate");
@@ -177,7 +177,7 @@ pub mod mmtelemetry {
     /// Counts one instruction-fetch serialization barrier.
     pub fn count_serialize() {
         let s = SER.fetch_add(1, Ordering::Relaxed) + 1;
-        if s % 5_000 == 0 {
+        if s % 500 == 0 {
             report("ser");
         }
     }
@@ -194,7 +194,7 @@ pub mod mmtelemetry {
             PUBX.fetch_add(1, Ordering::Relaxed);
         }
         let p = PUB.load(Ordering::Relaxed);
-        if p % 10_000 == 0 {
+        if p % 1_000 == 0 {
             report("pub");
         }
     }
