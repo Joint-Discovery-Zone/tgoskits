@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 static char *read_environ(size_t *out_len)
@@ -78,7 +79,7 @@ static int count_entries(const char *buf, size_t len)
 
 int main(int argc, char **argv)
 {
-    if (argc < 2 || strcmp(argv[1], "--verify") != 0) {
+    if (argc < 2 || (strcmp(argv[1], "--verify") != 0 && strcmp(argv[1], "--verify-at") != 0)) {
         char *new_envp[] = {
             "TEST_ENV=hello123",
             "PATH=/bin",
@@ -86,8 +87,19 @@ int main(int argc, char **argv)
             NULL,
         };
         char *new_argv[] = { argv[0], "--verify", NULL };
-        execve("/usr/bin/starry-test-suit/test-proc-environ", new_argv, new_envp);
+        syscall(SYS_execve, argv[0], new_argv, new_envp);
         fprintf(stderr, "FAIL: execve: %s\n", strerror(errno));
+        return 1;
+    }
+
+    // libuv computes the writable process title span from the first and last
+    // argument. Checking /proc alone misses reversed strings on the user stack.
+    if (argc != 2 || !environ[0] || !environ[1] || !environ[2] ||
+        argv[0] + strlen(argv[0]) + 1 != argv[1] ||
+        argv[1] + strlen(argv[1]) + 1 != environ[0] ||
+        environ[0] + strlen(environ[0]) + 1 != environ[1] ||
+        environ[1] + strlen(environ[1]) + 1 != environ[2]) {
+        fprintf(stderr, "FAIL: execve argument and environment strings are not contiguous in order\n");
         return 1;
     }
 
@@ -138,7 +150,13 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    printf("TEST_PROC_ENVIRON_PASSED\n");
     free(buf);
+    if (strcmp(argv[1], "--verify") == 0) {
+        char *new_argv[] = { argv[0], "--verify-at", NULL };
+        syscall(SYS_execveat, AT_FDCWD, argv[0], new_argv, environ, 0);
+        fprintf(stderr, "FAIL: execveat: %s\n", strerror(errno));
+        return 1;
+    }
+    printf("TEST_PROC_ENVIRON_PASSED\n");
     return 0;
 }

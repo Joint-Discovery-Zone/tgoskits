@@ -196,20 +196,18 @@ fn app_stack_region(args: &[String], envs: &[String], auxv: &[AuxEntry], sp: usi
     };
 
     let random_str_pos = push(b"0123456789abcdef");
-    let envs_slice: Vec<_> = envs
-        .iter()
-        .map(|env| {
+    // The stack grows down. Linux stores strings contiguously from argv[0]
+    // through the last environment entry. libuv uses this span for process titles.
+    let mut push_strings = |strings: &[String]| {
+        let mut addresses = vec![0usize; strings.len()];
+        for (index, string) in strings.iter().enumerate().rev() {
             push(b"\0");
-            push(env.as_bytes())
-        })
-        .collect();
-    let argv_slice: Vec<_> = args
-        .iter()
-        .map(|arg| {
-            push(b"\0");
-            push(arg.as_bytes())
-        })
-        .collect();
+            addresses[index] = push(string.as_bytes());
+        }
+        addresses
+    };
+    let envs_slice = push_strings(envs);
+    let argv_slice = push_strings(args);
     let padding_null = "\0".repeat(size_of::<usize>());
     let sp = push(padding_null.as_bytes());
 
