@@ -159,3 +159,22 @@ linux_x64=b62caa3f…；新 musl_x64=16c05f2f…、新 linux_x64=05199f2b…。
 - 未跑 QEMU/内核构建（约束）；guest 端 3-5 步为集成阶段事项。
 - 环境死路（记录）：docker 在嵌套环境 overlayfs 挂载被禁不可用；musl.cc 交叉工具链
   （GCC 11.2.1）musl 头缺 statx，编不过 koffi（lib/native/base/base.cc:2955 用 struct statx）。
+
+## GNU bash 安装（install-bash.sh + bash-apks/）
+
+StarryOS guest 是 Alpine/musl，rootfs 只有 busybox ash——DSH 的 bash 工具（模型 shell 执行）
+与脚本硬依赖 /bin/bash，缺了会直接调不通。`install-bash.sh` 把 bash 5.3.3 + readline +
+libncursesw（Alpine v3.23 x86_64，apk 即 gzip tar）展开进 rootfs 构建树，重建镜像后永久生效：
+
+    sudo ./install-bash.sh /tmp/rootfs-tree   # 后按 deploy 记录 mke2fs -d 重建 rootfs-dsh-live.img
+
+实证（2026-12-19）：guest 内安装后，DSH 会话经 session/prompt 让模型跑
+`bash -c 'echo DSH_BASH_OK_20261219 > /tmp/dsh_bash_proof'`，留痕文件与
+`GNU bash, version 5.3.3(1)-release (x86_64-alpine-linux-musl)` 均落地，PROOF_DONE 回复正常。
+
+注意两个 API/运行时语义（实测）：
+1. `commands/execute` 是**斜杠命令注册表**（Human-command registry，/help 这类），不是任意
+   shell 执行；真跑命令要走 session/prompt 由模型调 bash 工具。信封格式：
+   `{"type":"client-request","rpcId":...,"method":"session/prompt","payload":{"args":{"request":{...}}}}`。
+2. guest DSH 的 bash 工具默认模式报 "Sandbox backend unavailable"（沙箱后端缺失），模型会
+   自动改用 danger-full-access 重试并成功；要默认可用需补 DSH 沙箱后端或放开默认策略。
