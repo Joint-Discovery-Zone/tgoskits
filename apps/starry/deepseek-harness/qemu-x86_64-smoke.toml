@@ -3,6 +3,7 @@ args = [
     "q35,accel=kvm:tcg",
     # DSH loads Koffi for shell commands. Its musl binary uses SSE4.1.
     "-cpu", "Nehalem",
+    "-smp", "2",
     "-nographic",
     "-m",
     "2G",
@@ -18,7 +19,7 @@ args = [
 uefi = true
 to_bin = true
 fail_regex = ['failed to prepare page fault', '(?i)\bpanic(?:ked)?\b', '(?m)^DSH_WEB_FAILED\s*$']
-timeout = 1200
+timeout = 2100
 
 [rootfs_preparation]
 mode = "app-owned"

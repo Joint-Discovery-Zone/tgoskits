@@ -3,6 +3,7 @@ args = [
     "q35,accel=kvm:tcg",
     # DSH loads Koffi for shell commands. Its musl binary uses SSE4.1.
     "-cpu", "Nehalem",
+    "-smp", "2",
     "-nographic",
     "-m",
     "2G",

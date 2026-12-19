@@ -97,7 +97,7 @@ cargo xtask starry app qemu -t deepseek-harness --arch x86_64 \
   --qemu-config qemu-x86_64-smoke.toml
 ```
 
-脚本分别报告进程提前关闭输出和等待登录 URL 超过 900 秒。若先看到 `failed to prepare page fault`，保留地址、页大小、访问权限及 VMA 信息以定位内核故障。进程启动布局还可用 `cargo xtask starry test qemu --arch x86_64 -c qemu/system/test-proc-environ` 单独检查。
+Web 配置使用两个虚拟 CPU，脚本依次报告服务启动、令牌交换、首页和脚本下载进度。考虑到 TCG 下加载 Web 插件较慢，等待登录地址的上限为 1500 秒，令牌交换和首页请求各限 120 秒。脚本下载按 120 秒无进展判定超时，并逐段比对镜像内的 JavaScript 文件。整个 QEMU 检查的上限为 2100 秒。若先看到 `failed to prepare page fault`，保留地址、页大小、访问权限及 VMA 信息以定位内核故障。进程启动布局还可用 `cargo xtask starry test qemu --arch x86_64 -c qemu/system/test-proc-environ` 单独检查。
 
 ### 3.3 镜像缓存
 
