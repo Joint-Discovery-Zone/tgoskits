@@ -398,11 +398,13 @@ fn flush_tlb_range_on_cpus_with(
         if !selected || cpu_id == current_cpu {
             continue;
         }
+        let __sd_t0 = mmtelemetry::rdtsc();
         if let Err(error) = runtime.flush_remote(cpu_id, start, size)
             && first_error.is_none()
         {
             first_error = Some(error);
         }
+        mmtelemetry::count_shootdown(size, __sd_t0);
     }
     first_error.map_or(Ok(()), Err)
 }
@@ -635,5 +637,59 @@ mod tests {
             Ok(1 << 8)
         );
         assert_eq!(capacity.load(Ordering::Acquire), 1 << 8);
+    }
+}
+
+
+/// Dev-only startup instrumentation (node-startup-seg task). Not for commit.
+pub(crate) mod mmtelemetry {
+    use core::sync::atomic::{AtomicU64, Ordering};
+
+    static SD: AtomicU64 = AtomicU64::new(0);
+    static SDP: AtomicU64 = AtomicU64::new(0);
+    static CYC: AtomicU64 = AtomicU64::new(0);
+    static MAXP: AtomicU64 = AtomicU64::new(0);
+    static NEXT: AtomicU64 = AtomicU64::new(10_000);
+
+    /// Reads the timestamp counter (0 on non-x86_64).
+    pub fn rdtsc() -> u64 {
+        #[cfg(target_arch = "x86_64")]
+        unsafe {
+            core::arch::x86_64::_rdtsc()
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        0
+    }
+
+    /// Counts one remote shootdown round of `size` bytes started at `t0`.
+    pub fn count_shootdown(size: usize, t0: u64) {
+        let pages = ((size + 4095) / 4096) as u64;
+        let cyc = rdtsc().wrapping_sub(t0);
+        SD.fetch_add(1, Ordering::Relaxed);
+        SDP.fetch_add(pages, Ordering::Relaxed);
+        CYC.fetch_add(cyc, Ordering::Relaxed);
+        if pages >= 65_536 {
+            log::info!("mmtelemetry[BIGSD]: pages={}", pages);
+        }
+        let max = MAXP.load(Ordering::Relaxed);
+        if pages > max {
+            let _ = MAXP.compare_exchange(max, pages, Ordering::Relaxed, Ordering::Relaxed);
+        }
+        let sd = SD.load(Ordering::Relaxed);
+        let next = NEXT.load(Ordering::Relaxed);
+        if sd >= next
+            && NEXT
+                .compare_exchange(next, next + 10_000, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+        {
+            log::info!(
+                "mmtelemetry[sd]: shootdowns={} pages={} cyc_total={} avg_cyc={} max_pages={}",
+                sd,
+                SDP.load(Ordering::Relaxed),
+                CYC.load(Ordering::Relaxed),
+                CYC.load(Ordering::Relaxed) / sd.max(1),
+                MAXP.load(Ordering::Relaxed),
+            );
+        }
     }
 }

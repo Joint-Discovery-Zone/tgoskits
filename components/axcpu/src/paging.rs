@@ -91,6 +91,7 @@ impl TableMeta for ArchPagingMeta {
     }
 
     fn flush_batch(vaddrs: &[VirtAddr]) {
+        crate::cache::mmtelemetry::count_flush_batch(vaddrs.len());
         #[cfg(target_arch = "riscv64")]
         if !vaddrs.is_empty() {
             // A batch may unlink a non-leaf PTE. SFENCE.VMA with a virtual
@@ -106,6 +107,7 @@ impl TableMeta for ArchPagingMeta {
     }
 
     fn flush_leaf_batch(vaddrs: &[VirtAddr]) {
+        crate::cache::mmtelemetry::count_leaf_batch(vaddrs.len());
         #[cfg(target_arch = "riscv64")]
         for &vaddr in vaddrs {
             Self::flush(Some(vaddr));
@@ -125,6 +127,7 @@ impl TableMeta for ArchPagingMeta {
     }
 
     fn serialize_instruction_fetch() {
+        crate::cache::mmtelemetry::count_serialize();
         // x86_64: compiler_fence + cpuid — the cross-modifying-code barrier.
         crate::cache::flush_icache_all();
     }
@@ -151,6 +154,7 @@ impl TableMeta for ArchPagingMeta {
     }
 
     fn publish_new_mapping(vaddr: VirtAddr, config: page_table_generic::PteConfigOf<Self>) {
+        crate::cache::mmtelemetry::count_publish(Self::P::config_is_executable(&config));
         #[cfg(target_arch = "aarch64")]
         {
             let _ = (vaddr, config);

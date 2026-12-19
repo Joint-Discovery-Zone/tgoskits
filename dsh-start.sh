@@ -96,8 +96,22 @@ if [ "$READY" != 1 ]; then
 fi
 echo "  guest shell ready."
 
-echo "[5/5] Start DSH in guest (single instance; poll for token, up to 12 min)..."
-guest 'pkill -9 -f "bin.js web" 2>/dev/null; export DSH_HOME=/root/.dsh; rm -f "$DSH_HOME/.credentials.yaml.lock"; sleep 1; nohup node /opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js web --no-open --host 10.0.2.15 --port 3080 > /tmp/dsh.log 2>&1 & echo DSH_LAUNCHED'
+echo "[4.5/6] Upload instrumentation scripts into guest..."
+upload_file() {
+  local dst="$1" src="$2"
+  { printf "cat > %s <<'ZZEOF'\n" "$dst"; cat "$src"; printf 'ZZEOF\n'; } > /tmp/serial_in
+  sleep 2
+}
+upload_file /tmp/poll.sh /tmp/poll.sh
+upload_file /tmp/vmpoll.sh /tmp/vmpoll.sh
+upload_file /tmp/mmbench.c /tmp/mmbench.c
+guest 'ls -la /tmp/poll.sh /tmp/vmpoll.sh /tmp/mmbench.c | wc -l'
+
+echo "[5/6] Start DSH in guest (single instance; poll for token, up to 12 min)..."
+guest 'pkill -9 -f "bin.js web" 2>/dev/null; export DSH_HOME=/root/.dsh; rm -f "$DSH_HOME/.credentials.yaml.lock"; sleep 1; mkdir -p /root/prof; : > /tmp/dsh.log; : > /tmp/dsh_ts.log; : > /tmp/procstat.log; : > /tmp/vmstat.log; echo PREP_DONE'
+guest '( tail -f /tmp/dsh.log | while IFS= read -r l; do echo "$(cut -d" " -f1 /proc/uptime) $l"; done >> /tmp/dsh_ts.log & ); ( sh /tmp/vmpoll.sh /tmp/vmstat.log & ); echo PRELAUNCH_TS_$(cut -d" " -f1 /proc/uptime)'
+guest 'U=$(cut -d" " -f1 /proc/uptime); echo $U > /tmp/t_start; ( NODE_OPTIONS="--cpu-prof --cpu-prof-dir=/root/prof" node /opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js web --no-open --host 10.0.2.15 --port 3080 > /tmp/dsh.log 2>&1; cut -d" " -f1 /proc/uptime > /tmp/t_end ) & echo DSH_LAUNCHED'
+guest 'NPID=""; for i in $(seq 1 40); do NPID=$(pgrep -f "bin.js web" | head -1); [ -n "$NPID" ] && break; sleep 0.5; done; echo NODEPID_$NPID; ( sh /tmp/poll.sh $NPID /tmp/procstat.log & ); echo POLLERS_STARTED'
 
 TOKEN=""
 for i in $(seq 1 72); do
@@ -106,6 +120,8 @@ for i in $(seq 1 72); do
   TOKEN=$(grep -ao "token=[A-Za-z0-9_-]*" /tmp/serial_out.log 2>/dev/null | tail -1 | cut -d= -f2)
   if [ -n "$TOKEN" ]; then break; fi
 done
+
+guest 'cut -d" " -f1 /proc/uptime > /tmp/t_ready; echo READY_STAMPED'
 
 if [ -z "$TOKEN" ]; then
   echo "  WARNING: no token within 12 min. DSH may still be starting (current kernels are slow at startup)" >&2
@@ -121,3 +137,16 @@ echo "  browser: http://127.0.0.1:3080/?token=$TOKEN   (via hostfwd)"
 echo ""
 HTTP=$(curl --max-time 8 -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:3080/?token=$TOKEN" || echo FAIL)
 echo "  smoke check: GET /?token=... -> $HTTP (expect 303)"
+
+echo "[6/6] Post-start microbench + artifact dump..."
+guest 'cd /tmp && gcc -O2 -o /tmp/mmbench /tmp/mmbench.c && { echo MMBENCH_START; /tmp/mmbench; echo MMBENCH_EXIT_$?; } > /tmp/mmbench.log 2>&1; echo MMBENCH_DISPATCHED'
+for i in $(seq 1 90); do
+  if grep -aq "MMBENCH_EXIT" /tmp/serial_out.log 2>/dev/null; then break; fi
+  sleep 2
+done
+for f in procstat.log vmstat.log dsh_ts.log mmbench.log t_start t_end t_ready; do
+  guest "echo FILEMARK_$f; base64 /tmp/$f; echo ENDMARK_$f"
+  sleep 2
+done
+echo "  artifacts embedded in /tmp/serial_out.log between FILEMARK_*/ENDMARK_*"
+echo "  cpu profiles in guest /root/prof/*.cpuprofile"
