@@ -253,6 +253,61 @@ where
     complete
 }
 
+
+// ===== poison sentinel (forensic build only) =====
+/// MASTER SWITCH: poison sentinel is DISABLED by default (forensic builds
+/// only). The sentinel cannot distinguish true free-after-write from legal
+/// cross-allocator-domain frame reuse (kernel stacks/page tables bypass it),
+/// so every hit is a suspected false positive; enable manually for forensics.
+const POISON_SENTINEL: bool = false;
+const POISON_CANARY: u64 = 0xDEAD_BEEF_CAFE_F00D;
+
+/// Fill a to-be-freed frame with the canary pattern.
+fn poison_free_frame(vaddr: VirtAddr, size: usize) {
+    if !POISON_SENTINEL {
+        return;
+    }
+    let words = size / core::mem::size_of::<u64>();
+    let p = vaddr.as_mut_ptr().cast::<u64>();
+    for i in 0..words {
+        unsafe { p.add(i).write_volatile(POISON_CANARY) };
+    }
+}
+
+/// Check canary integrity of a freshly allocated (not yet zeroed) frame.
+/// Partial canary = a stale writer wrote into this frame while it was free.
+fn poison_check_frame(paddr: PhysAddr, vaddr: VirtAddr, size: usize) {
+    if !POISON_SENTINEL {
+        return;
+    }
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    static HITS: AtomicUsize = AtomicUsize::new(0);
+    const SKIP_HEAD_BYTES: usize = 128;
+    let words = (size - SKIP_HEAD_BYTES) / core::mem::size_of::<u64>();
+    let p = unsafe { vaddr.as_mut_ptr().cast::<u64>().add(SKIP_HEAD_BYTES / 8) };
+    let mut canary_words = 0usize;
+    let mut first_bad_off = usize::MAX;
+    let mut first_bad_val = 0u64;
+    for i in 0..words {
+        let v = unsafe { p.add(i).read_volatile() };
+        if v == POISON_CANARY {
+            canary_words += 1;
+        } else if first_bad_off == usize::MAX {
+            first_bad_off = i * 8;
+            first_bad_val = v;
+        }
+    }
+    if canary_words > 0 && canary_words < words {
+        let n = HITS.fetch_add(1, Ordering::Relaxed);
+        if n < 50 {
+            warn!(
+                "POISON-HIT #{n} frame {paddr:?} size={size:#x}: {canary_words}/{words} canary, first_clobber_off={first_bad_off:#x} val={first_bad_val:#018x}"
+            );
+        }
+    }
+}
+// ===== end poison sentinel =====
+
 fn divide_page(size: usize, page_size: usize) -> usize {
     assert!(size.is_multiple_of(page_size), "unaligned");
     size >> page_size.trailing_zeros()
@@ -265,12 +320,13 @@ pub(crate) fn alloc_frame(zeroed: bool, size: usize) -> StarryResult<PhysAddr> {
             .alloc_pages(num_pages, size, UsageKind::VirtMem)
             .map_err(|_| StarryError::NoMemory)?,
     );
+    let paddr = virt_to_phys(vaddr);
+    poison_check_frame(paddr, vaddr, size);
     if zeroed {
         // SAFETY: the allocator returned exclusive, aligned Normal RAM and
         // no PTE or other owner has been published for this allocation.
         unsafe { frame_zero::clear_owned(vaddr.as_mut_ptr(), size) };
     }
-    let paddr = virt_to_phys(vaddr);
 
     Ok(paddr)
 }
@@ -278,6 +334,11 @@ pub(crate) fn alloc_frame(zeroed: bool, size: usize) -> StarryResult<PhysAddr> {
 pub(crate) fn dealloc_frame(frame: PhysAddr, align: usize) {
     let vaddr = phys_to_virt(frame);
     let num_pages = align / PAGE_SIZE_4K;
+    // no-2MB: poison exactly one page per free.  Poisoning the whole `align`
+    // span (e.g. 512 pages for a 2MB mapping) corrupts neighboring pages that
+    // may still be aliased cross-domain (kernel stack / page-table reuse), so
+    // keep the sentinel blast radius to PAGE_SIZE_4K only.
+    poison_free_frame(vaddr, PAGE_SIZE_4K);
     global_allocator().dealloc_pages(vaddr.as_usize(), num_pages, UsageKind::VirtMem);
 }
 

@@ -438,6 +438,16 @@ pub struct PageObject {
     /// reverse mapping has completed.  An evicting page cannot resume its
     /// cache eviction while this flag is false.
     eviction_tlb_ready: AtomicBool,
+    /// Plan B (SPEED-COW-REAP.md): sticky cross-address-space sharing witness.
+    /// Set the first time a mapping publication leaves keys from two distinct
+    /// `AddressSpaceId`s on this frame; once set it is never cleared before the
+    /// `PageObject` is dropped (full reclamation), so reap/fork churn cannot
+    /// reopen the COW `Updated` decide/act window.  While set, both
+    /// `exclusively_mapped_by` and `try_exclusive_write_flip` refuse the fast
+    /// path and every write fault copies.  Trade-off vs Linux
+    /// large-anonymous-folio semantics: an ever-shared frame loses the
+    /// single-MM folio-split reuse optimization as well (documented cost).
+    ever_shared: AtomicBool,
     /// Serializes the page-state check with mapping-ref and rmap publication.
     /// This is the Rust ownership boundary corresponding to Linux's page/rmap
     /// locking layer; it is deliberately independent from VMA publication and
@@ -464,6 +474,7 @@ impl PageObject {
             mapping_refs: core::sync::atomic::AtomicU32::new(0),
             writeback_generation: core::sync::atomic::AtomicU64::new(0),
             eviction_tlb_ready: AtomicBool::new(false),
+            ever_shared: AtomicBool::new(false),
             mapping_graph: RawSpinLock::new(()),
             rmap: RmapSet::default(),
         })
@@ -553,11 +564,64 @@ impl PageObject {
     /// forces a base-page COW copy.
     pub(crate) fn exclusively_mapped_by(&self, mm_id: AddressSpaceId) -> bool {
         let _graph = self.mapping_graph.lock_irqsave();
+        // Plan B: a frame that was ever shared across address spaces never
+        // re-qualifies, even after the foreign key detaches (reap churn is
+        // exactly the window the unlocked decide could misjudge).
+        if self.ever_shared.load(Ordering::Acquire) {
+            return false;
+        }
         if !matches!(self.state(), PageState::Present | PageState::LazyFree) {
             return false;
         }
         let mappings = self.mapping_refs.load(Ordering::Acquire);
         mappings != 0 && self.rmap.all_mappings_belong_to(mm_id, mappings)
+    }
+
+    /// Atomically decide the COW `Updated` fast path and flip the write bit
+    /// under one `mapping_graph` critical section.  Returns `true` when the
+    /// flip was applied (the frame stayed exclusive for the whole section);
+    /// `false` when the caller must fall back to the copy path.
+    ///
+    /// Closing the decide/act gap is required for correctness: publishing or
+    /// detaching a reverse-mapping key from another address space must never
+    /// interleave between the exclusivity test and the PTE write-enable, or
+    /// two address spaces can hold writable PTEs to one frame (double-sided
+    /// single-frame corruption, e.g. bash `& + wait` clobbering `bgpids`).
+    /// The check keeps Linux's large-anonymous-folio `mm_id` semantics: one
+    /// MM splitting a folio into several PTEs still counts as exclusive, so
+    /// the legal single-MM sharing optimization is preserved.
+    pub(crate) fn try_exclusive_write_flip<F>(&self, mm_id: AddressSpaceId, flip: F) -> bool
+    where
+        F: FnOnce() -> bool,
+    {
+        let _graph = self.mapping_graph.lock_irqsave();
+        // Plan B: ever-shared frames are disqualified from the fast path.
+        if self.ever_shared.load(Ordering::Acquire) {
+            return false;
+        }
+        if !matches!(self.state(), PageState::Present | PageState::LazyFree) {
+            return false;
+        }
+        let mappings = self.mapping_refs.load(Ordering::Acquire);
+        if mappings == 0 || !self.rmap.all_mappings_belong_to(mm_id, mappings) {
+            return false;
+        }
+        // Perform the write-enable while STILL holding the graph lock, so no
+        // concurrent publish/detach can make this frame shared in between.
+        flip()
+    }
+
+    /// Record that a mapping publication may have introduced cross-address-space
+    /// sharing of this frame.  Callers hold `mapping_graph` after `mapping_refs`
+    /// and the rmap keys are updated, so the verdict below is atomic with the
+    /// publication itself.  Idempotent; the bit is never cleared.
+    fn note_publish_under_graph(&self, mm_id: AddressSpaceId, mappings: u32) {
+        if self.ever_shared.load(Ordering::Relaxed) {
+            return;
+        }
+        if mappings > 1 && !self.rmap.all_mappings_belong_to(mm_id, mappings) {
+            self.ever_shared.store(true, Ordering::Release);
+        }
     }
 
     pub(crate) fn classify_publish_state(state: PageState) -> StarryResult {
@@ -645,6 +709,7 @@ impl PageObject {
                 return Err(FaultPteGuardError::SlotPublishFailed(StarryError::BadState));
             }
             self.mapping_refs.store(next_refs, Ordering::Release);
+            self.note_publish_under_graph(key.space_id, next_refs);
             Some((publication, key, current_refs))
         } else {
             None
@@ -700,6 +765,7 @@ impl PageObject {
                 match Self::classify_publish_state(self.state()) {
                     Ok(()) => {
                         self.mapping_refs.store(next, Ordering::Release);
+                        self.note_publish_under_graph(key.space_id, next);
                         Ok(())
                     }
                     Err(error) => {
@@ -787,6 +853,9 @@ impl PageObject {
             };
             self.rmap.replace_reserved(old, new, reservation)?;
             self.mapping_refs.store(next, Ordering::Release);
+            for key in new {
+                self.note_publish_under_graph(key.space_id, next);
+            }
             current > 1 && next == 1
         };
         if became_exclusive && self.state() == PageState::LazyFree {

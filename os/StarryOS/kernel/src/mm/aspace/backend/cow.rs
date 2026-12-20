@@ -1050,15 +1050,57 @@ impl CowBackend {
         vma_flags: MappingFlags,
         pt: &mut PageTable,
     ) -> StarryResult<PreparedPteOwner> {
-        let owner = self.prepare_cow_fault(space_id, vaddr, paddr, leaf_size, vma_flags)?;
+        // Fast path: decide frame exclusivity AND flip the write bit in one
+        // `mapping_graph` critical section.  The previous unlock-to-flip gap
+        // between `prepare_cow_fault`'s `exclusively_mapped_by` and this
+        // function's `protect_page` let a concurrent fork/reap publish or
+        // detach another address space's reverse-mapping key in between, so
+        // two address spaces could hold writable PTEs to one frame
+        // (double-sided single-frame corruption, e.g. bash `& + wait`
+        // clobbering `bgpids`).  When the gate declines, the copy fallback
+        // below is always correct.
+        if leaf_size >= PAGE_SIZE_4K && leaf_size.is_power_of_two() {
+            if let Some(page) = self.page_object_for_frame(paddr) {
+                let zero = ZeroPage::owns(&page);
+                let cached_source = page.frame().provider::<CachedFilePage>();
+                if !zero && cached_source.is_none() {
+                    let flipped = page.try_exclusive_write_flip(space_id, || {
+                        // Preserve the original ordering: publish CPU-written
+                        // bytes before the write-enable becomes visible.
+                        page.prepare_executable_mapping(paddr, leaf_size, vma_flags);
+                        pt.protect_page(vaddr, vma_flags)
+                            .map(|installed| installed == leaf_size)
+                            .unwrap_or(false)
+                    });
+                    if flipped {
+                        let resident_kind = if self.file.is_some()
+                            && vma_flags.contains(MappingFlags::WRITE)
+                        {
+                            Some(RssKind::Anon)
+                        } else {
+                            page.resident_kind()
+                        };
+                        return Ok(PreparedPteOwner::updated(
+                            vaddr,
+                            paddr,
+                            leaf_size,
+                            page.clone(),
+                            resident_kind,
+                        ));
+                    }
+                }
+            }
+        }
+
+        // Copy path (shared / zero / cached source / gate declined): unchanged
+        // semantics.  The unlocked `Updated` decision is disabled here because
+        // the gate above already made that decision atomically; re-deciding
+        // without the graph lock would reopen the window just closed.
+        let owner = self.prepare_cow_fault_copy(space_id, vaddr, paddr, leaf_size, vma_flags)?;
         owner
             .page
             .prepare_executable_mapping(owner.paddr, leaf_size, vma_flags);
-        let apply_result = match owner.transition {
-            super::PteOwnerTransition::Updated => pt.protect_page(vaddr, vma_flags),
-            super::PteOwnerTransition::Replaced => pt.remap_page(vaddr, owner.paddr, vma_flags),
-            super::PteOwnerTransition::Installed => return Err(StarryError::BadState),
-        };
+        let apply_result = pt.remap_page(vaddr, owner.paddr, vma_flags);
         match apply_result {
             Ok(installed_size) if installed_size == leaf_size => Ok(owner),
             Ok(_) => {
@@ -1076,6 +1118,11 @@ impl CowBackend {
         }
     }
 
+    /// Batch/populate flow: the PTE write-enable is applied later by the
+    /// outer mutation gate, so the `Updated` decision cannot be fused with
+    /// the flip here and keeps its historical unlocked check.  The single
+    /// fault flow (`handle_cow_fault`) fuses both under
+    /// `PageObject::try_exclusive_write_flip`.
     fn prepare_cow_fault(
         &self,
         space_id: AddressSpaceId,
@@ -1083,6 +1130,32 @@ impl CowBackend {
         paddr: PhysAddr,
         leaf_size: usize,
         vma_flags: MappingFlags,
+    ) -> StarryResult<PreparedPteOwner> {
+        self.prepare_cow_fault_inner(space_id, vaddr, paddr, leaf_size, vma_flags, true)
+    }
+
+    /// Copy-only variant used by `handle_cow_fault`'s post-gate fallback: the
+    /// atomic gate already decided the `Updated` outcome, so a second unlocked
+    /// exclusivity decision here would reopen the decide/act window.
+    fn prepare_cow_fault_copy(
+        &self,
+        space_id: AddressSpaceId,
+        vaddr: VirtAddr,
+        paddr: PhysAddr,
+        leaf_size: usize,
+        vma_flags: MappingFlags,
+    ) -> StarryResult<PreparedPteOwner> {
+        self.prepare_cow_fault_inner(space_id, vaddr, paddr, leaf_size, vma_flags, false)
+    }
+
+    fn prepare_cow_fault_inner(
+        &self,
+        space_id: AddressSpaceId,
+        vaddr: VirtAddr,
+        paddr: PhysAddr,
+        leaf_size: usize,
+        vma_flags: MappingFlags,
+        allow_exclusive_update: bool,
     ) -> StarryResult<PreparedPteOwner> {
         let page = self
             .page_object_for_frame(paddr)
@@ -1095,7 +1168,11 @@ impl CowBackend {
         }
         let zero = ZeroPage::owns(&page);
         let cached_source = page.frame().provider::<CachedFilePage>();
-        if !zero && cached_source.is_none() && page.exclusively_mapped_by(space_id) {
+        if allow_exclusive_update
+            && !zero
+            && cached_source.is_none()
+            && page.exclusively_mapped_by(space_id)
+        {
             let resident_kind = if self.file.is_some() && vma_flags.contains(MappingFlags::WRITE) {
                 Some(RssKind::Anon)
             } else {
@@ -1131,6 +1208,15 @@ impl CowBackend {
                     return Err(error.into());
                 }
             } else {
+                // copy-pre-sample: read first/last words of source and dest
+                // before the raw copy to detect concurrent source mutation and
+                // cross-domain canary leftovers in the destination frame.
+                static COPY_SAMPLES: core::sync::atomic::AtomicUsize =
+                    core::sync::atomic::AtomicUsize::new(0);
+                let src0 = phys_to_virt(paddr);
+                let dst0 = phys_to_virt(new_frame);
+                let src_first = unsafe { src0.as_ptr().cast::<u64>().read_volatile() };
+                let dst_first = unsafe { dst0.as_ptr().cast::<u64>().read_volatile() };
                 // SAFETY: the retained source page stays alive through the copy;
                 // the destination is an unpublished, distinct owned allocation.
                 unsafe {
@@ -1139,6 +1225,20 @@ impl CowBackend {
                         phys_to_virt(new_frame).as_mut_ptr(),
                         leaf_size,
                     );
+                }
+                let src_after = unsafe { src0.as_ptr().cast::<u64>().read_volatile() };
+                if src_first != src_after {
+                    warn!(
+                        "cow-copy-source-changed vaddr={vaddr:?} paddr={paddr:?} first={src_first:#018x} after={src_after:#018x}"
+                    );
+                }
+                if dst_first != 0 {
+                    let n = COPY_SAMPLES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                    if n < 20 {
+                        warn!(
+                            "cow-copy-dst-nonzero #{n} vaddr={vaddr:?} new_frame={new_frame:?} dst_first={dst_first:#018x}"
+                        );
+                    }
                 }
             }
         }
