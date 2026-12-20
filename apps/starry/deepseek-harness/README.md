@@ -40,12 +40,14 @@ cargo xtask starry app qemu -t deepseek-harness --arch x86_64 \
 
 ## 2. 手动使用
 
-[交互配置](qemu-x86_64-web.toml) 保留 StarryOS 串口。进入 `root@starry:` 提示符后，可以直接运行 `dsh --help` 或使用下文的在线命令。按 Ctrl+A 再按 X 退出 QEMU。
+[交互配置](qemu-x86_64-web.toml) 保留 StarryOS 串口。**如果在 Mac 上使用 Docker 并想用浏览器访问 Web UI，请直接按[第 2.2 节](#22-浏览器访问)启动，跳过下面这条命令。** 直接在 Linux 宿主机运行 QEMU 时，使用默认交互配置即可。
 
 ```bash
 cargo xtask starry app qemu -t deepseek-harness --arch x86_64 \
   --qemu-config qemu-x86_64-web.toml
 ```
+
+进入 `root@starry:` 提示符后，可以直接运行 `dsh --help` 或使用下文的在线命令。按 Ctrl+A 再按 X 退出 QEMU。
 
 ### 2.1 真实模型
 
@@ -72,13 +74,43 @@ test "$(cat result.txt)" = STARRY && echo DSH_LIVE_RESULT_OK
 
 ### 2.2 浏览器访问
 
-在 QEMU 所在机器上，[交互配置](qemu-x86_64-web.toml) 将本机回环端口 3080 转发到客户机。客户机启动后运行以下命令，并在浏览器打开输出的完整登录链接。链接包含一次性令牌，请勿分享。
+浏览器通过本机的 `127.0.0.1:3080` 访问 StarryOS 内的 DSH。若已在 Linux 宿主机直接启动 QEMU，跳到[启动 Web 服务](#222-启动-web-服务)。
+
+#### 2.2.1 在 Mac 上通过 Docker 启动 QEMU
+
+默认配置只让 QEMU 监听容器内的回环地址，Mac 浏览器无法通过 Docker 端口映射访问它。创建容器时需给 `docker run` 加上 `-p 127.0.0.1:3080:3080`。以仓库挂载在 `/workspace` 的现有容器 `tgoskits-dsh` 为例，在 **Mac 终端**启动容器并检查端口映射。
+
+```bash
+docker start tgoskits-dsh
+docker port tgoskits-dsh 3080/tcp
+```
+
+确认输出为 `127.0.0.1:3080` 后，在 Mac 终端进入容器。如果没有映射，请先在创建容器的命令中补上上述 `-p` 参数。
+
+```bash
+docker exec -it -w /workspace tgoskits-dsh bash
+```
+
+在 **Docker 容器内**的仓库根目录执行以下命令。`sed` 只修改临时配置中的 `hostfwd` 监听地址，让 QEMU 接收 Docker 转发的连接。仓库原配置保持不变，Mac 端仍只向本机发布端口。
+
+```bash
+sed 's/hostfwd=tcp:127\.0\.0\.1:3080/hostfwd=tcp:0.0.0.0:3080/' \
+  apps/starry/deepseek-harness/qemu-x86_64-web.toml \
+  > /tmp/qemu-x86_64-web.toml
+
+cargo xtask starry app qemu -t deepseek-harness --arch x86_64 \
+  --qemu-config /tmp/qemu-x86_64-web.toml
+```
+
+#### 2.2.2 启动 Web 服务
+
+看到 `root@starry:` 提示符后，在 **StarryOS 客户机内**运行以下命令。服务监听客户机网卡地址，`--public-url` 指定浏览器使用的本机地址。
 
 ```sh
 dsh web --no-open --host 10.0.2.15 --port 3080 --public-url http://127.0.0.1:3080/
 ```
 
-如果 QEMU 在 Docker 内，容器的回环地址仅容器自己可用。要从宿主机浏览器访问，可在容器内复制该配置到临时文件，将 `hostfwd` 的监听地址改为 `0.0.0.0`，以 `--qemu-config` 传入该文件的绝对路径，并确保 Docker 仅向宿主机 `127.0.0.1` 发布 3080 端口。
+保持终端运行，在宿主机浏览器中打开终端输出的完整登录链接（含 `?token=…`）。链接包含一次性令牌，请勿分享。
 
 ## 3. 故障排查
 
