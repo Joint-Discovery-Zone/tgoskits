@@ -259,7 +259,7 @@ where
 /// only). The sentinel cannot distinguish true free-after-write from legal
 /// cross-allocator-domain frame reuse (kernel stacks/page tables bypass it),
 /// so every hit is a suspected false positive; enable manually for forensics.
-const POISON_SENTINEL: bool = false;
+const POISON_SENTINEL: bool = true;
 const POISON_CANARY: u64 = 0xDEAD_BEEF_CAFE_F00D;
 
 /// Fill a to-be-freed frame with the canary pattern.
@@ -322,6 +322,13 @@ pub(crate) fn alloc_frame(zeroed: bool, size: usize) -> StarryResult<PhysAddr> {
     );
     let paddr = virt_to_phys(vaddr);
     poison_check_frame(paddr, vaddr, size);
+    {
+        static FALLOC_N: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+        let fnn = FALLOC_N.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        if fnn < 5000 {
+            warn!("[FALLOC] #{:x} paddr={:?} vaddr={:?} size={:#x} zeroed={}", fnn, paddr, vaddr, size, zeroed);
+        }
+    }
     if zeroed {
         // SAFETY: the allocator returned exclusive, aligned Normal RAM and
         // no PTE or other owner has been published for this allocation.
@@ -339,6 +346,13 @@ pub(crate) fn dealloc_frame(frame: PhysAddr, align: usize) {
     // may still be aliased cross-domain (kernel stack / page-table reuse), so
     // keep the sentinel blast radius to PAGE_SIZE_4K only.
     poison_free_frame(vaddr, PAGE_SIZE_4K);
+        {
+            static DEALLOC_N: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+            let dn = DEALLOC_N.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            if dn < 5000 {
+                warn!("[DEALLOC] #{:x} vaddr={:?} size={:#x}", dn, vaddr, PAGE_SIZE_4K);
+            }
+        }
     global_allocator().dealloc_pages(vaddr.as_usize(), num_pages, UsageKind::VirtMem);
 }
 
@@ -1335,6 +1349,19 @@ impl MappingOperation {
         page: &super::objects::PageObject,
         publish: impl FnOnce() -> Result<T, E>,
     ) -> Result<Option<T>, E> {
+        {
+            static WCGB_N: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+            let wcn = WCGB_N.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            if wcn < 2000 {
+                warn!(
+                    "[WCGB] #{:x} self={:p} page={:p} closure={:p}",
+                    wcn,
+                    self,
+                    page,
+                    &publish as *const _ as *const u8
+                );
+            }
+        }
         match &self.kind {
             MappingOperationKind::Cow(cow) => cow.with_current_page_backing(page, publish),
             _ => publish().map(Some),

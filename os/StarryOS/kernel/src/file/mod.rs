@@ -1011,6 +1011,7 @@ pub fn release_locks_on_close(fd: FileDescriptor) {
 /// can give one thread a private table. Shared tables are left intact until the
 /// final thread or process using them exits.
 pub fn close_all_fds() {
+    warn!("[CLOSEALL] entry");
     // Acquire the write lock before checking strong_count. The clone(CLONE_FILES)
     // path in syscall/task/clone.rs also acquires FD_TABLE.read() before cloning
     // the Arc, creating a shared synchronization boundary. This ensures:

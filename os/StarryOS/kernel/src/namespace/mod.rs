@@ -42,6 +42,7 @@ pub(crate) struct NsProxy {
 impl NsProxy {
     /// Create a new [`NsProxy`] pointing to the root namespaces.
     pub fn new_root() -> Self {
+        warn!("[NSCTOR] new_root");
         Self {
             uts_ns: ROOT_UTS_NS.clone(),
             ipc_ns: ROOT_IPC_NS.clone(),
@@ -63,6 +64,7 @@ impl NsProxy {
     /// shares the same namespaces as the parent. The future-child PID
     /// namespace is persistent and therefore inherited unchanged.
     pub fn clone_all(&self) -> Self {
+        warn!("[NSCTOR] clone_all");
         Self {
             uts_ns: self.uts_ns.clone(),
             ipc_ns: self.ipc_ns.clone(),
@@ -79,6 +81,7 @@ impl NsProxy {
     /// staged for the next child. Preparing an unrelated unshare operation
     /// must not discard pending `unshare(CLONE_NEWPID)` or `setns` state.
     pub fn clone_for_unshare(&self) -> Self {
+        warn!("[NSCTOR] clone_for_unshare");
         Self {
             uts_ns: self.uts_ns.clone(),
             ipc_ns: self.ipc_ns.clone(),
