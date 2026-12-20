@@ -1005,9 +1005,9 @@ unsafe impl VmIo for UserMemoryProvider<'_> {
             for hi in 0..hn {
                 head |= (buf[hi] as u64) << (8 * hi);
             }
-            if head <= 0xFFFF {
+            if head <= 1 {
                 let epoch = WTRACE_EPOCH.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-                if epoch < 20000 {
+                if epoch < 50 {
                     match self.task.as_thread().proc_data.pin_aspace() {
                         Ok(pin) => {
                             let sp = pin.id();
