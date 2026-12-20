@@ -10,7 +10,7 @@ patch2 构建 md5 7dda34bf0eba341cd3220c899135ba11（starryos.bin 11,759,616B）
 
 1. **T3（bash `&+wait` 崩溃）定性为 bash-on-musl 用户态竞态**（xrealloc 挪 bgpids 数组 vs SIGCHLD handler 遍历旧指针的 UAF/竞态），由 StarryOS 时序触发暴露；非内核内存破坏（详见 §3 证据链）。缓解选项见 §3.2。
 2. **NsProxy 内核 panic 立 open issue**（fork 风暴下不确定内核 panic，嫌疑 wait/reap/信号递送/帧复用），复现 1/2 轮，毒化哨兵无命中，patch2 未复现 ≠ 不存在（详见 §2）。
-3. **patch2 回归全绿**（fork200 200×200、monkey-02v、mapping-churn、cross-modify、SIGILL==0）；COW 快路径竞态真实存在（修的是真窗口），保留为硬化件。**futex T1-v2 红**（丢唤醒 3/3 复现，见 §5 遗留；改动不触 futex/wake 路径，引入性可能性低但无严格基线，需 KVM 补测定性）。
+3. **patch2 回归全绿**（fork200 200×200、monkey-02v、mapping-churn、cross-modify、SIGILL==0）；COW 快路径竞态真实存在（修的是真窗口），保留为硬化件。**futex T1-v2 红已定性（futex-dig 对照实验）**：非内核丢唤醒——futex_stress.c 测试桩结构性缺陷（waker 各只跑 200k 迭代即退场，waker:waiter≈3.3:1，耗尽点≈12 万迭代与我三红点 58-62% 深度吻合；fword 冻结 400000 终值后 waiter 再 WAIT 必超时，签名恒为 `WAIT_TIMEOUT i=N f0=400000 f1=400000`）。修复版（waker 循环改 `!waiter_done && !stop`）2 轮×200000 全 PASS。
 4. 毒化哨兵命中均为假阳性（跨分配域复用），未抓到「free 后写」真凶；哨兵代码保留但**默认关闭**（见 §4）。
 
 ---
@@ -105,7 +105,12 @@ if flipped { return PreparedPteOwner::updated(...); }
 | futex T1-v2 10 轮（二数据点） | round 1 @ i=124600 | WAIT_TIMEOUT（丢唤醒 #2）RESULT=FAIL | ❌ |
 | futex T1-v2 10 轮（三数据点 FS2B） | round 1 @ i=117571 | WAIT_TIMEOUT（丢唤醒 #3）RESULT=FAIL FS2B_RC=1 | ❌ 3/3 复现 |
 
-**futex T1-v2 红说明（诚实入表）**：**3/3 复现**——round 1 迭代 116548（200 轮跑）、124600（10 轮跑）、117571（FS2B 10 轮跑）各一次 30s 等待超时（丢唤醒），均落在 round 1 深迭代段（11.6万~12.5万次，占 200k 总迭代的 58%-62%），失败迭代点相近但不相同（时序抖动），测试首败即中止。三跑全 FAIL → 丢唤醒高概率确定性存在（非偶发）。patch2 不触碰 futex/wake/信号内核路径（改动仅 cow.rs/objects.rs/backend/mod.rs/axmm alloc.rs），futex 词在线程同 mm 共享页无 COW 介入，**引入性可能性低**；但**无 patch2 前同条件基线**（此测试此前从未完整跑过，不能严格排除既有 bug）。30s 阈值在 TCG+SIGPROF 串口风暴下也存在调度饥饿误报可能（round 1 每迭代 ~3ms，200 轮 ≈ 20-33h，2400s 窗口只够探前几轮）。建议：KVM/关 cpu-prof 复测取基线，交 futex-dig（kernel-wait-reap/futex 域）。
+### T1-v2 正式版（绿，收官轮）｜verify-artifacts/futex_stress.c
+- **旧版红球=end-of-stream 测试缺陷，f0=f1=400000 签名排除内核因素**（waker 提前耗尽 2×ROUNDS 后退场）；按 fsfix 语义修正（waker 循环 `!waiter_done && !stop` + 40M 安全上限），用例注释已标注。
+- patch2-1 内核（7dda34bf）2 轮×200000 全绿：`futex_stress round=1 waiter=200000 waker=400282 RESULT=PASS`、`round=2 waiter=200000 waker=400271 RESULT=PASS`、`ALL_2_ROUNDS_PASS`、T1V2_RC=0。Waker 持续供给下 40 万次唤醒零丢唤醒。
+- 用例落库：verify-artifacts/futex_stress.c（md5 7003658a335f149d79de70eaa583b467），供 lead commit。
+
+**futex T1-v2 红定性（futex-dig 收官，2026-12-20）**：3/3 红点（i=116548/124600/117571，round 1 深迭代段 58%-62%）**不是内核丢唤醒、不是 window①、不是 cpu-prof 伪象**，而是 futex_stress.c **测试桩结构性缺陷**：两个 waker 各只跑 200000 次迭代即退场，而 waiter 需 200000 次成功推进；waker:waiter≈3.3:1，waker 先耗尽于 ≈12 万迭代（400000/3.33），fword 冻结在 400000 终值后 waiter 再进 FUTEX_WAIT 必然超时。失败签名恒为 `WAIT_TIMEOUT i=N ... f0=400000 f1=400000`。futex-dig 同款内核（含 27fb36fd9 选举修复）对照三组：①原版+cpu-prof 开 FAIL i=120178 同签名；②原版+cpu-prof 关（node kill）仍 FAIL i=199816 同签名（99.9% 深度）；③修复版（waker 循环条件改 `!waiter_done && !stop`，其余参数一字不动）2 轮×200000 全 PASS。**收口**：内核 futex/wake 路径无丢唤醒证据，本表红项由测试桩缺陷解释，与 patch2 改动无关（改动本不触 futex 路径的推断得到对照实验背书）。修复版源码宿主 /tmp/futex_stress_fix.c（guest /tmp/fsfix），diag 版 /tmp/fsdiag（waker_delta 判别输出）留作排查工具。
 
 ---
 
@@ -125,7 +130,7 @@ if flipped { return PreparedPteOwner::updated(...); }
 ## 7. 遗留问题
 
 1. **NsProxy panic**（§2）：fork 风暴下不确定内核 panic，1/2 轮复现，嫌疑 wait/reap/信号递送/帧复用。建议专项插桩。
-2. **futex T1-v2 丢唤醒**（§5）：需 KVM 基线补测定性（既有 or 引入）；交 futex-dig。
+2. ~~futex T1-v2 丢唤醒~~ **已定性收口（futex-dig）**：测试桩 waker 生命周期缺陷，非内核问题。遗留动作：T1-v2 用例 waker 生命周期改成「跑到 waiter 完成」（或预算 ≥ROUNDS×1.5）后重跑一轮转绿（修复版 /tmp/futex_stress_fix.c 可直接替换）。
 3. **bashmimic 探针未跑完**：补跑可实锤 §3 竞态（源在宿主 /tmp/bashmimic*）。
 4. **哨兵升级方向**：owner 记账式哨兵（alloc 记 owner，free 校验仍属 owner）或内核栈/页表分配路径全覆盖投毒，才能抓帧复用族真凶。
 5. **帧复用嫌疑未排除**：若 NsProxy panic 是帧复用族，用户页与内核对象页同池是架构级问题，需要分配域隔离或页染色。
