@@ -130,7 +130,7 @@
 
 ## 4. 悬项表（2026-12-21 22:25 终刷：按现状重排，已销账项移入 §4.2）
 
-### 4.1 未决悬项（现行 6 项）
+### 4.1 未决悬项（现行 5 项）
 
 | # | 悬项 | 现状（快照 2026-12-21 22:25） | 待谁 | 待什么条件 | 出处 |
 |---|---|---|---|---|---|
@@ -139,7 +139,6 @@
 | 6 | probe8 落地 | 纯设计已入库（89eaaddf3），零代码；fix-tlb2 工作树 page_index.rs WIP 未提交（CowPageIndexOwner 改名等，37641fe87 手记），落地须 rebase 其 WIP | fix-tlb2 | WIP 收敛后实现 I1-I6 + fix3_* 验证 | PROBE8-DESIGN.md §6 |
 | 7 | RUNBOOK 实施 | 手册+夹具就绪，待判定点 | 发布线（执行方） | 判定分支 A（双零 10/10×2 载荷）成立 | RUNBOOK-IMPLEMENTATION.md |
 | 8 | fork200 显式 RESULT 行 | run_one fork200 分支仍无显式 RESULT= 行（ADDENDUM :105 维持「待 soak 判定后补跑回填」） | fix-tlb2 | soak 判定后补跑回填（不进统计口径） | NSPROXY-FIXTLB2-ADDENDUM.md §5.3 |
-| 12 | ADDENDUM 基线 HIT 分母 2/6 vs 2/7 并存 | :14「基线 fix 前 **2/6** HIT」与 :92「fix 前基线 **2/7** HIT（33% 轮级命中）」分母不一致（fix-R1..R7=7 轮 2 HIT 与 2/7、33% 自洽；2/6 分母来源不明，C7 同类双口径） | fix-tlb2 | 核实分母口径并注明（2/6 或改 2/7） | NSPROXY-FIXTLB2-ADDENDUM.md :14/:92 |
 
 ### 4.2 已销账/已处置（2026-12-21 audit-erratum 销账段）
 
@@ -150,4 +149,5 @@
 | 10 | fix2_r05_fork200.log.sig 0B 空档 | **已销账**：0B=该轮 clean 零签名（soak.py/soak_fix.py:79 同一口径 grep 零匹配；fix2-R5 11:39:06–11:55:05 timeout 完跑、panic=False、ARCHIVE 正常）；0B/146B 二值与 24 档各轮 panic 标志一一对应；不可补亦无需补（补签=伪造），语义澄清销账、不标作废 | CONSISTENCY-REVIEW §8.6.5② |
 | 11 | audit-erratum.md 落盘去向 | **已处置**：无独立 erratum 文件，勘误就地落档；「audit-erratum」系勘误人署名、非文件指针，7 处署名消歧/指向已改（FORENSICS:291/302/326、WAKESTATE:5/132、PARKGEN-REAP:158-160） | CONSISTENCY-REVIEW.md §8.6.4 |
 | 9 | futex_stress FSCOMP_FAIL 未重推 | **已销账（2026-12-21 audit-erratum 查证）**：性质=测试管线测量噪声+脚本判定口径问题，**非真实功能缺陷**。FSCOMP_FAIL 系 /tmp/regress_run.sh:26 的 in-guest 用户态测试程序编译失败标记（`cc … /tmp/fs.c && echo FSCOMP_OK || echo FSCOMP_FAIL`），REGR_futex_exit=127=「/tmp/fs 未产出」自洽，与内核无关；二因并存均属测试管线：①串口 heredoc 推送失真（push() 经 /tmp/serial_in 粘源码、无回读校验，fix-tlb2 当时归因）；②当版源码 `#include <linux/futex.h>` 而 guest 无 linux-headers（futex_stress_diag.c 头注「去掉 linux/futex.h 依赖（guest 无 linux-headers），常量内联」）。事件原始串口日志已不可考（/tmp/serial_out.log 17 万行现为 soak 会话日志，无 FSCOMP/REGR_ 残留），旧测试桩无需亦不可补重推。**其本应覆盖的 futex 回归面已被更强证据覆盖**：futex-dig 对照实验收口（内核 futex/wake 无丢唤醒、与 patch2 无关，3/3 红=测试桩 end-of-stream 缺陷，签名恒 WAIT_TIMEOUT f0=f1=400000）；T1-v2 正式版（fsfix 语义，verify-artifacts/futex_stress.c md5 7003658a）在 patch2-1 内核 7dda34bf 2 轮×200000 全绿（ALL_2_ROUNDS_PASS，40 万次唤醒零丢唤醒） | /tmp/regress_run.sh:26；NSPROXY-FIXTLB2-ADDENDUM.md :31/:106/§9 遗留 3；SPEED-COW-REAP-FIX-REPORT.md「T1-v2 正式版」节（5a139e523 收官） |
+| 12 | ADDENDUM 基线 HIT 分母 2/6 vs 2/7 并存 | **已销账（7c502b979 ADDENDUM v5 改齐，audit-erratum 只读核实现文）**：:14 现文已改「基线 fix 前 **2/7** HIT——fix-R1..R7 七轮 2 HIT，与 :92『2/7（33%）』同口径；旧『2/6』系笔误已改齐」；分母统一 2/7=fix-R1..R7 七轮 2 HIT（33% 轮级命中），:14/:92 双口径消除，C7 同类问题收口 | 7c502b979（NSPROXY-FIXTLB2-ADDENDUM.md v5）；NSPROXY-FIXTLB2-ADDENDUM.md :14/:92 现文核对 |
 | 1 | 6.5x 重算 | **已销账（2026-12-21 audit-erratum 只读重算）**：旧对比=「探针构建 42-74 vs 基线 450-490」（FORENSICS §11.5，旧极性「低值=慢」）；出处全定标：42-74↔fix 洪水段 fix-R1..R3 实测 48-74（「42」端点无归档读数）、450-490↔CEN-R1..R13 实测 444-491、543-634↔fix 静默段 fix-R4..R12 实测 min-max。重算=**跨序列事件率比值 ≈7.2x**（CEN 中位 475 ÷ fix 洪水段中位 66；旧 6.5x 为端点约数）→ 按定稿口径（跨序列禁作判据）**定量结论作废**；旧极性勘误后方向反转（42-74=快），「探针构建 6.5x 减速」归因一并作废；保留为方向性线索（收割不及时+idle 自旋放大=storm_delta 翻转旁证，PARKGEN §4 同向）。同序列内合法比（参照）：fix 静默/洪水段中位比 588/66≈8.9x。剩余不可算（如实标注，不阻塞销账）：「42」端点出处不明；「探针构建 vs 基线构建」成对对照序列缺档（须新实验）。全序列逐轮实测+描述统计见 SOAK-STATS-TEMPLATE.md §6.1 | SOAK-STATS-TEMPLATE.md §6.1 附表 A/B/C（本次重提取）；NSPROXY-PANIC-FORENSICS.md §11.5/§13-C5；PARKGEN-REAP-ANALYSIS.md §6；CONSISTENCY-REVIEW C5 |
