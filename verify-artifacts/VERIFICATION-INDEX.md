@@ -43,7 +43,7 @@
 | 文件 | 一句话定位 | 对应 commit | 状态 |
 |---|---|---|---|
 | SPEED-DSH-STARTUP-AUDIT.md / SPEED-MEASURE-ANALYSIS.md / SPEED-MM.md / SPEED-MM-AB.md / SPEED-NODE-STATIC.md / SPEED-SIGSEGV-LOOP.md / SPEED-COW-REAP.md / SPEED-FINAL-REPORT.md / STARTUP-BUDGET.md | 启动速度测量/静态分析/预算系列（九件，437c05511 同批） | 437c05511 | 被引用（历史基线） |
-| SPEED-COW-REAP-FIX-REPORT.md / SPEED-COW-REAP-FIX.patch.txt | COW 硬化（方案 A+B）+毒化哨兵（默认关）+T3 定性+NsProxy panic 立项 | 179db0740 | 权威（历史）·被引用 |
+| SPEED-COW-REAP-FIX-REPORT.md / SPEED-COW-REAP-FIX.patch.txt | COW 硬化（方案 A+B）+毒化哨兵（默认关）+T3 定性+NsProxy panic 立项 + §T1-v2 正式版转绿收官 | 179db0740 → 5a139e523 | 权威（历史）·被引用 |
 | SPEED-NSPROXY-PANIC.md | nsproxy-panic 三签名同源假说 + 候选写穿点排序 + 插桩路线图 | 2e6a148f1 | 被引用 |
 | DSH-SLOW-START-ROOTCAUSE.md | DSH 慢启动根因分析 | 3a393ba08 | 被引用 |
 | BOOT-VERIFY.md / INTEGRATE2-REPORT.md / INTEGRATE2-FINAL-REPORT.md | 启动验证 + 两轮集成报告（rootfs 重建口径出处） | f85357162 | 被引用（RUNBOOK §5 引） |
@@ -56,7 +56,7 @@
 | POISON-FORK200-PANIC.txt / POISON-HITS-full.txt | 毒化哨兵命中原始件（md5 943f049955…，git 史仅 179db0740 一版） | 179db0740 | 证据件（只读保护） |
 | INSTR-FORKSTORM-PANIC.txt | fork 风暴插桩崩溃原始记录 | af569a46d | 证据件 |
 | crash-kernel-log.txt / dsh-log-crash1-excerpt.txt | 内核崩溃日志/DSH 日志摘录 | 823c8905f | 证据件 |
-| futex_stress.c / dsh-e2e-repro.sh / dsh-start-coldhot.sh / speed-*.sh（4 件） | 回归压测源/E2E 复现/冷热启动/速度测量脚本 | 早期战役随文入库 | 被引用（回归套件件） |
+| futex_stress.c / dsh-e2e-repro.sh / dsh-start-coldhot.sh / speed-*.sh（4 件） | 回归压测源/E2E 复现/冷热启动/速度测量脚本（futex_stress.c= T1-v2 正式版 md5 7003658a，5a139e523 落库） | 早期战役随文入库 → 5a139e523（futex_stress.c 正式版） | 被引用（回归套件件） |
 
 ### 1.6 归档语料（只读保护，不进文档表逐行）
 
@@ -130,7 +130,7 @@
 
 ## 4. 悬项表（2026-12-21 22:25 终刷：按现状重排，已销账项移入 §4.2）
 
-### 4.1 未决悬项（现行 8 项）
+### 4.1 未决悬项（现行 7 项）
 
 | # | 悬项 | 现状（快照 2026-12-21 22:25） | 待谁 | 待什么条件 | 出处 |
 |---|---|---|---|---|---|
@@ -140,7 +140,6 @@
 | 6 | probe8 落地 | 纯设计已入库（89eaaddf3），零代码；fix-tlb2 工作树 page_index.rs WIP 未提交（CowPageIndexOwner 改名等，37641fe87 手记），落地须 rebase 其 WIP | fix-tlb2 | WIP 收敛后实现 I1-I6 + fix3_* 验证 | PROBE8-DESIGN.md §6 |
 | 7 | RUNBOOK 实施 | 手册+夹具就绪，待判定点 | 发布线（执行方） | 判定分支 A（双零 10/10×2 载荷）成立 | RUNBOOK-IMPLEMENTATION.md |
 | 8 | fork200 显式 RESULT 行 | run_one fork200 分支仍无显式 RESULT= 行（ADDENDUM :105 维持「待 soak 判定后补跑回填」） | fix-tlb2 | soak 判定后补跑回填（不进统计口径） | NSPROXY-FIXTLB2-ADDENDUM.md §5.3 |
-| 9 | futex_stress FSCOMP_FAIL 未重推 | 未重跑（非补丁相关，零 CPU 约束维持） | 收尾阶段 | 判定后回归预算释放 | RUNBOOK-IMPLEMENTATION.md §1.1 注 |
 | 12 | ADDENDUM 基线 HIT 分母 2/6 vs 2/7 并存 | :14「基线 fix 前 **2/6** HIT」与 :92「fix 前基线 **2/7** HIT（33% 轮级命中）」分母不一致（fix-R1..R7=7 轮 2 HIT 与 2/7、33% 自洽；2/6 分母来源不明，C7 同类双口径） | fix-tlb2 | 核实分母口径并注明（2/6 或改 2/7） | NSPROXY-FIXTLB2-ADDENDUM.md :14/:92 |
 
 ### 4.2 已销账/已处置（2026-12-21 audit-erratum 销账段）
@@ -151,3 +150,4 @@
 | 5 | C1 残留裸 R6 2 处 | **已销账（37641fe87 ADDENDUM v4 补前缀）**：:14→「fix2-R6/R10/R11 残余单」、:134（原 :133）→「SOAK-R5/R6 定案的 Node left/right 槽 corruption」；:92 轮次对引用（R5/R6，33%）按 C1 终判属轮次语义保留正当 | CONSISTENCY-REVIEW C1 终判；37641fe87 |
 | 10 | fix2_r05_fork200.log.sig 0B 空档 | **已销账**：0B=该轮 clean 零签名（soak.py/soak_fix.py:79 同一口径 grep 零匹配；fix2-R5 11:39:06–11:55:05 timeout 完跑、panic=False、ARCHIVE 正常）；0B/146B 二值与 24 档各轮 panic 标志一一对应；不可补亦无需补（补签=伪造），语义澄清销账、不标作废 | CONSISTENCY-REVIEW §8.6.5② |
 | 11 | audit-erratum.md 落盘去向 | **已处置**：无独立 erratum 文件，勘误就地落档；「audit-erratum」系勘误人署名、非文件指针，7 处署名消歧/指向已改（FORENSICS:291/302/326、WAKESTATE:5/132、PARKGEN-REAP:158-160） | CONSISTENCY-REVIEW.md §8.6.4 |
+| 9 | futex_stress FSCOMP_FAIL 未重推 | **已销账（2026-12-21 audit-erratum 查证）**：性质=测试管线测量噪声+脚本判定口径问题，**非真实功能缺陷**。FSCOMP_FAIL 系 /tmp/regress_run.sh:26 的 in-guest 用户态测试程序编译失败标记（`cc … /tmp/fs.c && echo FSCOMP_OK || echo FSCOMP_FAIL`），REGR_futex_exit=127=「/tmp/fs 未产出」自洽，与内核无关；二因并存均属测试管线：①串口 heredoc 推送失真（push() 经 /tmp/serial_in 粘源码、无回读校验，fix-tlb2 当时归因）；②当版源码 `#include <linux/futex.h>` 而 guest 无 linux-headers（futex_stress_diag.c 头注「去掉 linux/futex.h 依赖（guest 无 linux-headers），常量内联」）。事件原始串口日志已不可考（/tmp/serial_out.log 17 万行现为 soak 会话日志，无 FSCOMP/REGR_ 残留），旧测试桩无需亦不可补重推。**其本应覆盖的 futex 回归面已被更强证据覆盖**：futex-dig 对照实验收口（内核 futex/wake 无丢唤醒、与 patch2 无关，3/3 红=测试桩 end-of-stream 缺陷，签名恒 WAIT_TIMEOUT f0=f1=400000）；T1-v2 正式版（fsfix 语义，verify-artifacts/futex_stress.c md5 7003658a）在 patch2-1 内核 7dda34bf 2 轮×200000 全绿（ALL_2_ROUNDS_PASS，40 万次唤醒零丢唤醒） | /tmp/regress_run.sh:26；NSPROXY-FIXTLB2-ADDENDUM.md :31/:106/§9 遗留 3；SPEED-COW-REAP-FIX-REPORT.md「T1-v2 正式版」节（5a139e523 收官） |
