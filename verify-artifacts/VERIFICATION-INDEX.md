@@ -128,6 +128,7 @@
 | [PUBCH] 误报方法论 | 崩溃寄存器链≠运行时不变量；DWARF 现值为准（bin md5 快照标签） | NSPROXY-PANIC-FORENSICS.md §11.5 |
 | 归档/results 日志时戳口径 | 日志内时戳=云机 UTC 时钟，+8h=Asia/Shanghai（2026-12-21 终刷以 ps/文件 mtime 对照核实）；跨文引用时间须注明时钟 | /tmp/soak_fix_results.log 与本地 CST 对照（终刷核） |
 | rootfs 重建口径 | rootfs.sh 在 build/rootfs/，starryos-bash 源码已含修复，重建即入 rootfs | INTEGRATE2-REPORT.md（RUNBOOK-IMPLEMENTATION.md §5 引） |
+| POISON-HITS 独有 PA 四型分类 | 82 独有 PA（92 条）五画像全落「帧复用跨域写穿」统一体、无新 bug 族；用户态内容型（写穿直接图像）+val=0x1（NsProxy Arc=0x1 同型）=候选① 硬旁证——**旁证级（机制相容），非写点定罪**（C4） | NSPROXY-PANIC-FORENSICS.md §14 |
 
 ## 4. 悬项表（2026-12-21 22:25 终刷：按现状重排，已销账项移入 §4.2）
 
