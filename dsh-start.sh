@@ -26,7 +26,9 @@
 #   * rootfs-dsh-live.img is assembled OUTSIDE the cargo pipeline (mke2fs -d tree);
 #     the koffi guard below re-checks the 4 in-image koffi.node copies against the
 #     SSE4-free baseline in apps/starry/deepseek-tui/verify/koffi-baseline/ and
-#     repairs them via debugfs if a rebuild reintroduced SSE4.1.
+#     repairs them via debugfs if a rebuild reintroduced SSE4.1. Copies absent
+#     from the image are skipped with a note (warn-only, never fatal): the guard
+#     only looks INSIDE the rootfs image via debugfs and never touches host paths.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -226,15 +228,30 @@ CEOF
 KOFFI_MD5_MUSL="16c05f2fbd07c12d3fbae8224d343a0a"
 KOFFI_MD5_GLIBC="05199f2b5c20de23a81529e575a50df3"
 
-image_file_md5() { # $1 = path inside image
+# NOTE on path classes: the four checked paths below are INSIDE the rootfs image
+# (read via debugfs against $ROOTFS only). They look like host paths (/opt/dsh/...,
+# /usr/local/lib/...) but the host filesystem is never read or written here.
+# Policy (koffi guard false-positive fix): present+matching = ok; present+stale =
+# repair in image and FATAL only if the in-image repair cannot be verified;
+# absent or unreadable = skip with a note (warn only, never FATAL).
+image_file_md5() { # $1 = path inside the IMAGE (debugfs path), never a host path
   local tmp="/tmp/.koffi_chk.$$"
   rm -f "$tmp"
-  if debugfs -R "dump $1 $tmp" "$ROOTFS" >/dev/null 2>&1 && [ -s "$tmp" ]; then
-    md5sum "$tmp" | cut -d' ' -f1
+  debugfs -R "dump $1 $tmp" "$ROOTFS" >/dev/null 2>&1 || true
+  if [ ! -s "$tmp" ]; then
     rm -f "$tmp"
-  else
-    rm -f "$tmp"; echo "MISSING"
+    # Read-only fallback for dirty live images: an unrecovered journal or bad
+    # bitmap checksums make the normal debugfs open fail ("Filesystem not open");
+    # catastrophic mode (-c) skips bitmap reads and can still dump the file.
+    # -c never writes, so it is safe on images we must not disturb.
+    debugfs -c -R "dump $1 $tmp" "$ROOTFS" >/dev/null 2>&1 || true
   fi
+  if [ -s "$tmp" ]; then
+    md5sum "$tmp" | cut -d' ' -f1 || echo "MISSING"
+  else
+    echo "MISSING"
+  fi
+  rm -f "$tmp"
 }
 
 ensure_koffi() {
@@ -248,7 +265,7 @@ ensure_koffi() {
     "/usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@koromix/koffi-linux-x64/musl_x64/koffi.node:$KOFFI_MD5_MUSL:$KOFFI_BASELINE/musl_x64/koffi.node"
     "/usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@koromix/koffi-linux-x64/linux_x64/koffi.node:$KOFFI_MD5_GLIBC:$KOFFI_BASELINE/linux_x64/koffi.node"
   )
-  local repaired=0 checked=0
+  local repaired=0 checked=0 skipped=0
   for entry in "${pairs[@]}"; do
     IFS=':' read -r img_path want local_src <<< "$entry"
     # paths contain ':'? no -- but they contain '/', safe under IFS=':'
@@ -259,17 +276,25 @@ ensure_koffi() {
       echo "  koffi ok: $img_path"
       continue
     fi
-    echo "  koffi STALE ($got != $want): $img_path -- repairing via debugfs" >&2
-    [ -f "$local_src" ] || die "baseline file missing: $local_src"
+    if [ "$got" = "MISSING" ]; then
+      # absent from the image (or image unreadable even in -c mode): skip with a
+      # note, never FATAL -- this die-on-missing is what used to block builds
+      # for kernel-unrelated reasons.
+      echo "  koffi skip (absent in image or image unreadable): $img_path -- warn only" >&2
+      skipped=$((skipped + 1))
+      continue
+    fi
+    echo "  koffi STALE ($got != $want): $img_path -- repairing in-image copy via debugfs" >&2
+    [ -f "$local_src" ] || die "baseline file missing: $local_src (needed to repair in-image copy $img_path)"
     debugfs -w -R "rm $img_path" "$ROOTFS" >/dev/null 2>&1 || true
     debugfs -w -R "write $local_src $img_path" "$ROOTFS" >/dev/null 2>&1 \
-      || die "debugfs write failed for $img_path"
+      || die "debugfs write failed for in-image path $img_path (image dirty/locked?)"
     got=$(image_file_md5 "$img_path")
-    [ "$got" = "$want" ] || die "koffi repair verification failed for $img_path (got $got)"
+    [ "$got" = "$want" ] || die "in-image koffi repair verification failed for $img_path (got $got, want $want) -- the target is the rootfs IMAGE copy in $ROOTFS, not a host path; if the image is dirty, run e2fsck -fy on it and re-run"
     echo "  koffi repaired+verified: $img_path"
     repaired=$((repaired + 1))
   done
-  echo "  koffi guard: $checked checked, $repaired repaired"
+  echo "  koffi guard: $checked checked, $repaired repaired, $skipped skipped (skips are warn-only)"
 }
 
 generate_helpers
