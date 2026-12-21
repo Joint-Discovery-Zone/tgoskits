@@ -106,7 +106,7 @@ storm_delta 相关性翻转可由此完整解释：洪水在场=高活动=doorbe
 
 ### 2.4 Unavailable 唤醒 requeue 缝隙（唯一「通知可能没人接手」的路径）
 
-sync/wait_queue.rs:328-332〔行号快照，随 WIP 漂移：现 324-332〕：`WaitWakeDelivery::Unavailable` → `claim.cancel_selected()`（dispatch/wake/request.rs:185-191）+ `waiters[index].requeue_after_unavailable()` → waiter 回 Queued 等**下一次** notify。若该次 `notify_one` 是最后一次通知（条件已被消费、不再有事件），requeue 的 waiter 睡到 deadline；无 deadline 者长睡。触发条件：`select_wake_target` 返回 None（无可用目标 CPU——单核 + CPU 下线/迁移竞态窗口）。量级小、有 `arm_deadline` 的调用方有兜底，但这是闭环中**唯一**「产生完成、收割悬空」的真实缝隙。
+sync/wait_queue.rs:328-332〔行号快照，随 WIP 漂移：现 324-328，requeue_after_unavailable 调用 @ :326〕：`WaitWakeDelivery::Unavailable` → `claim.cancel_selected()`（dispatch/wake/request.rs:185-191）+ `waiters[index].requeue_after_unavailable()` → waiter 回 Queued 等**下一次** notify。若该次 `notify_one` 是最后一次通知（条件已被消费、不再有事件），requeue 的 waiter 睡到 deadline；无 deadline 者长睡。触发条件：`select_wake_target` 返回 None（无可用目标 CPU——单核 + CPU 下线/迁移竞态窗口）。量级小、有 `arm_deadline` 的调用方有兜底，但这是闭环中**唯一**「产生完成、收割悬空」的真实缝隙。
 
 ---
 
