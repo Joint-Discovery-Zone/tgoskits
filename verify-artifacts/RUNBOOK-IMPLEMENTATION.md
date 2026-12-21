@@ -239,7 +239,7 @@ out="verify-artifacts/fix2_r${NN}_${variant}.log"
 [ ! -e "$out" ] || { echo "REFUSE overwrite $out"; exit 1; }
 ```
 
-- **绝不覆盖**任何 `fix_r*`、`fix2_r*`、`soak_r*`、`*.baseline*`、`*.sig` 既有证据（R5/R6 47MB 现场为定案证据）。
+- **绝不覆盖**任何 `fix_r*`、`fix2_r*`、`soak_r*`、`*.baseline*`、`*.sig` 既有证据（R5/R6 现场为定案证据：实测 fix_r05=13.5MB、fix2_r05=30.8MB，.sig≈146B，fix2_r05.sig 为 0B 空档）。
 - storm_delta 采集（canonical，PARKGEN-REAP-ANALYSIS §6）：**10 秒窗口内串口日志 `[PDDROP]` 事件行数**：
 
 ```sh
@@ -268,7 +268,7 @@ grep -c PDDROP <本轮串口日志>        # 或按 10s 窗口切片后逐窗计
 | | BGPIDS RLIMIT | 全内核零执法点（NPROC/AS/CPU/FSIZE/CORE/RSS/LOCKS/SIGPENDING），只改 getrlimit 观测；未来加执法需重评 8192/∞ 取值 |
 | A/B 污染防线 | 判定点前零源码改动 | 本手册全部步骤 gated on soak 10/10 判定；PARKGEN/BGPIDS patch 只存不应用直至判定点 |
 | | 串口单写者 | 双实例抢 4444 = 读数交叉污染全作废（soak B 事故）；P5 清点 + 归档前 `pgrep` 复查 |
-| | 归档防覆盖 | `fix2_rNN_*` NN 续接 + `[ ! -e ]` guard；R5/R6 47MB 现场与全部 *.baseline* 只读 |
+| | 归档防覆盖 | `fix2_rNN_*` NN 续接 + `[ ! -e ]` guard；R5/R6 现场（实测 fix_r05=13.5MB、fix2_r05=30.8MB，.sig≈146B）与全部 *.baseline* 只读 |
 | | 臂间串染 | 阶段 4 每臂切换后 ESP 同步 + bin md5 复核；C/D 臂变量隔离（C 建议基线内核，D 必须原版 bash） |
 | 探针语义警示 | **无 #PF ≠ 无 corruption** | probe6 [IDXTREE] 命中即 `return found` 截断遍历（防 #PF），soak 无 #PF 可能只是 corruption 被截断；每轮必须四列联读（storm×签名×panic×[IDXTREE]BAD），**双零才判干净**（NSPROXY-FIXTLB2-ADDENDUM §8，永久规则） |
 | | [NSCTOR]/[PDDROP] | 常开观测点，无判据不报警；WTRACE 派系 cap50 淹串口教训在案 |
