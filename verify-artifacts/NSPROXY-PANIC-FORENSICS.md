@@ -10,6 +10,7 @@
 - **panic-A**：`NsProxy::drop_slow+0x50`（objdump `mov 0x18(%rbx),%rax` 后 deref）；rbx=0xffff80006ab2aec0，rip=0xffffffff80765661。
   - **根因判定**：NsProxy 对象**本体**的 `net_ns` 字段（+0x18）被外部写成 `0x1`（非法内核指针），drop 时解引用崩。
   - 证据：verify-artifacts/POISON-FORK200-PANIC.txt（md5 8a2d8fba9b269bfb8b7fe6a4035a1e23）。
+  - ⚠️md5 失效注记（§13-C8，2026-12-21）：声明 md5 8a2d8fba… **失效**——实测工作树与 `git show HEAD:` 均为 943f049955d20e45b237342667502ccb（git 历史仅 179db0740 一版，从未变更），8a2d8fba… 对应原件不明；`POISON-FORK200-PANIC-FULL.txt` 已消失（2026-12-21 19:51 不可读）。本行 md5 按**快照语义**理解：撰写时点声明，复核以入库实测为准。
 - **panic-B**（636s 段）：`apply_prepared_page_fault` 闭包对象 +0x28 指针清零。
 - 哨兵背景：alloc_frame/dealloc_frame 投 POISON_CANARY 0xDEAD_BEEF_CAFE_F00D；fork200 12 万 fork 零命中（无 user 帧 use-after-free）→ 指针是被**写成小值 0x1/0x0**，非写入残留 canary。综合 `memcpy→byte 0x1` 作 owner。
 
@@ -174,6 +175,8 @@ pub(crate) fn provider<T: Any + Send + Sync>(&self) -> Option<&T> {
 **写监听落点（已废弃路线）**：`FrameAllocation._anchor = None` 置空点、`CachedPageFrame::drop` 的 `page.take()`、`CachedPagePin::retire_invalidated`、PageObject frame provider 槽清空——四处打 tag 的 Live 插桩路线**未执行即被机制级证据取代**（§8.9：写者无需运行时抓取，反汇编+静态 grep 已闭环；且 _anchor 置空点不存在）。
 
 ## 8.8 签名普查（40 轮基线 soak_r* 归档，逐轮 PC 归属）
+
+> ⚠️系列+日期标注（§13-C2，2026-12-21）：本节普查=**CEN 系列**（40 轮 soak_r*，*.baseline.* 归档 2026-12-21 04:48–05:04，03:43 构建基准）。「17 轮 VA:0x1、主力=Arc<FrameAllocation>::drop_slow、真 NsProxy 仅 1 轮」勘误与「『NsProxy panic』是 misnomer」**保留**；与 NSPROXY-FIXTLB2-ADDENDUM §2「~24 轮 VA:0x1」为**不同阶段口径并存**（系列/计数脚本口径不同，非互斥、非推翻），待 census 脚本口径（b2b2f61f9）复核后统一。
 方法：对 verify-artifacts/soak_rNN_<variant>.log 提取 `Unhandled #PF @ (PC), fault_vaddr=VA:xxx`（\bVA:0x1\b 精确区分 VA:0x10），addr2line 符号化 8 PC（对象 starryos.1835e6b5 ELF，与 cfe9afc8 插桩镜像布局一致——8/8 PC 语义吻合印证）。
 
 | PC | 函数 | fault VA | fork200 | mixed | 合计 |
@@ -200,6 +203,8 @@ pub(crate) fn provider<T: Any + Send + Sync>(&self) -> Option<&T> {
 3. **运行时实证**（补丁①落地后 round-1 复现）：panic PC 0xffffffff8095ad5e = `prepare_cow_fault_inner` 补丁① clone 动作 `lock incq (%rcx)`，rcx=0x1——**Arc 指针在 clone 之前已被写坏（=0x1）**，坏写落在 fault 持引用窗口内/之前，证明退役 free+复用与读侧并发交错。此证据亦证明补丁①（护读侧）不治本，需补丁②（治写侧时机）。
 4. **字段级同根**：VA:0x10 = 读 `_anchor` fat-ptr **vtable 半边=0**（data≠0,vtable=0）→ `*(NULL+0x10)`；主力 VA:0x1@drop_slow = drop FrameAllocation 时对 `_anchor` ArcInner `lock decq (%rax)`，**data 半边=0x1** → `*(0x1)`。同一 `FrameAllocation._anchor` 字段的两个半边——**panic-A（主力）与 VA:0x10 同根**。VA:0x31/0x21 = `Node.left=0x1` → `*(0x1+0x30/0x20)`（rebalance/take_min），同 CowPageIndex 退役链 Node 存储被复用写坏。
 5. **家族结论**：28 panic 中 27 轮同属一个对象图（FrameAllocation._anchor + CowPageIndex Node）退役 UAF-after-retirement 家族（含 §8.2 panic-B VA:0x11 一并符号化归入 with_current_page_backing 读 dangling backing）；真 NsProxy 1 轮 + rip=0 1 轮为邻近受害/不可判定。**panic-A 主力与 VA:0x10 是同一根因（同 _anchor 字段），非独立 bug**；前任「NsProxy drop_slow」标注系符号化缺位下的误标。
+
+> ⚠️统一口径（§13-C3，2026-12-21）：本节「同一根因」与 §11.3「不同根因、同族手法」两说**归一**为 lead 口径：**同一 corruption 域（小整数落指针槽），VA:0x1/0x10/0x21 同域不同表现、非独立 bug；写者=跨域 UAF 野写（候选①）高度可信，运行时定罪待 probe7/堆打桩**。原文留档不删。「写者拍死」强度同步按 C4 统一：机制级定罪（写者类=UAF-after-retirement/跨域 stale &mut 野写），具体写点未点名（probe7/堆打桩待命中）。
 
 ## 9 修复补丁（3 文件 +118/-12，工作区未提交 diff）
 ### 补丁① provider() pin（objects.rs +10/-2）
@@ -251,6 +256,8 @@ pub(crate) fn provider<T: Any + Send + Sync>(&self) -> Option<&T> {
 - 旧账处理：~13 轮旧 census 中 `.sig` 标签的 drop_slow 归属不可信（见 11.1 勘误），panic-A 旧账**归属存疑**；fix_r01/r03 实测归属 = `Arc<NsProxy>::drop_slow+0x21`（真链=延迟任务回收路径，见 11.1 勘误重写）。
 - koffi `_mapping` 一次性所有权 → 退役 drop 免费 UAF = **双生命周期判死**（已写入报告 §10，保留）。
 
+> ⚠️统一口径（§13-C3，2026-12-21）：本节「不同根因、同族手法」与 §8.9「同一根因」两说**归一**为 lead 口径：**同一 corruption 域（小整数落指针槽），VA:0x1/0x10/0x21 同域不同表现、非独立 bug；写者=跨域 UAF 野写（候选①）高度可信，运行时定罪待 probe7/堆打桩**（即本节细化版：不同容器/不同触发链，同一 corruption 域）。原文留档不删。
+
 ### 11.4 panic-A 写者假说与探针设计（patch3，lead 四点要求 m00771）
 
 - 假说 A：NsProxy 构造/克隆时源句柄已被踩（clone_for_unshare/clone_all 复制点把 0x1 复制进来）。
@@ -279,19 +286,39 @@ pub(crate) fn provider<T: Any + Send + Sync>(&self) -> Option<&T> {
 
 **6.5x 减速谜（open）**：探针构建 storm_delta（=grep -c PDDROP 10 秒窗口）42-74 vs 基线 450-490。已排除：串口流量（探针版流量远低于基线仍慢）、frame-pointers（rustc 调用行固有参数 `-Cdebuginfo=2 -Cstrip=none -Cforce-frame-pointers=yes`，全构建共有）。备选：①探针构建优化退化；②**减速本身是腐败症状**（page_index 树退化→遍历变慢；retirement 链腐蚀→内存压力）。判别实验：每轮记录 storm_delta × 崩溃签名相关性（page_index 族随减速同消长=假说②）。
 
-**杂项**：R6 精确反汇编重推降级 moot（R6 时代 ELF 已被构建覆盖；结构布局类结论以 DWARF 现值为准，代码变更不影响布局）；R6 链模型修正（r12 可能是内联 callee 上下文；Cow 变体下 self+0x10=page_size 整数，若 r12=MappingOperation 则 R6 应崩 VA:0x1020 而非 VA:0x1）已报 lead 转取证勘误。audit-erratum（42e2d09b0）要点：**wake_batch_next(AtomicPtr)@392 = B2 代数 store(1) 优先落点**（与 ordinary_park_generation 写点@360 仅 +32B）；reap_signal@456；±48B 漂移上界作废；判读基准=ThreadCore@336/344/360/392/456 + NsProxy 六槽。数据保全：verify-artifacts/ 基线 fix_r*/soak_r* 共 105 文件已改名 *.baseline.*（R11/R12 page_index 签名原件=fix_r11_fork200.log.baseline.log、fix_r12_mixed.log.baseline.log）+ 副本 baseline-12r/。
+> ⚠️极性勘误（§13-C5，2026-12-21）：上段「42-74=慢」**作废**——以 PARKGEN-REAP-ANALYSIS.md §0 为准：**42-74=洪水在场=快（收割及时）；543-634=静默=慢**。「探针构建 6.5x 减速」归因不成立；「基线 450-490」出处不明（ADDENDUM R1-R12 表无对应值，高值段为 543-634，见 CONSISTENCY-REVIEW C5）。本谜挂起，待 storm_delta 定义统一（事件率=10s 窗口 PDDROP 增量）后重算重述。
+
+**杂项**：CEN-R6（旧 census 系列，§12/§13-C1）精确反汇编重推降级 moot（CEN-R6 时代 ELF 已被构建覆盖；结构布局类结论以 DWARF 现值为准，代码变更不影响布局）；CEN-R6 链模型修正（r12 可能是内联 callee 上下文；Cow 变体下 self+0x10=page_size 整数，若 r12=MappingOperation 则 CEN-R6 应崩 VA:0x1020 而非 VA:0x1）已报 lead 转取证勘误。audit-erratum（42e2d09b0）要点：**wake_batch_next(AtomicPtr)@392 = B2 代数 store(1) 优先落点**（与 ordinary_park_generation 写点@360 仅 +32B）；reap_signal@456；±48B 漂移上界作废；判读基准=ThreadCore@336/344/360/392/456 + NsProxy 六槽。数据保全：verify-artifacts/ 基线 fix_r*/soak_r* 共 105 文件已改名 *.baseline.*（R11/R12 page_index 签名原件=fix_r11_fork200.log.baseline.log、fix_r12_mixed.log.baseline.log）+ 副本 baseline-12r/。
 
 ### 11.5-补 [PUBCH] 探针正式禁用（三号真相）
-R3（静默 skip 后）洪水仍续且 page= 为真堆指针（0xffff8000…）触发点 slot<0x10000——链探针 `*( *(self+0x10)+0x20 )` 对 File/Shared 变体同样 OOB 误读（CachedPageBacking 仅 8-16B，+0x20 越界读垃圾值）。**定案：[PUBCH] 编码的是 R6 崩溃时寄存器链、不是运行时不变量，整体方法论错误**。处置：mod.rs:1437 `let skip = true;`（注释指向本节）；k/slot 读保留（guarded，无害）。教训：崩溃现场寄存器链只能当取证线索，不能当通用不变量移植进探针。
+R3（静默 skip 后）洪水仍续且 page= 为真堆指针（0xffff8000…）触发点 slot<0x10000——链探针 `*( *(self+0x10)+0x20 )` 对 File/Shared 变体同样 OOB 误读（CachedPageBacking 仅 8-16B，+0x20 越界读垃圾值）。**定案：[PUBCH] 编码的是 CEN-R6 崩溃时寄存器链、不是运行时不变量，整体方法论错误**。处置：mod.rs:1437 `let skip = true;`（注释指向本节）；k/slot 读保留（guarded，无害）。教训：崩溃现场寄存器链只能当取证线索，不能当通用不变量移植进探针。
 - 工程坑：`-D warnings` 下 skip 改常量后 `discr` 未用即编译失败（unused variable），改 `_discr`。教训：探针静默化时同步清点变量使用。
 - 现役探针（唯一有效）：[NSNEW BAD]/[NSDROPX BAD]（NsProxy slot 扫描）；[NSDROP BAD] 已静默。
 
-## 12. R6 崩溃链模型勘误（2026-12-21）
+## 12. CEN-R6 崩溃链模型勘误（2026-12-21）
 
-> 勘误人：audit-erratum。证据基线：R6 崩溃记录 `verify-artifacts/fix_r06_mixed.baseline.log`（`Unhandled #PF @ 0xffffffff80703765, fault_vaddr=VA:0x1, error_code=0x2 (WRITE)`，TrapFrame r12=0xffff8000722c7300、r15=0xffff8000722c7390=r12+0x90；BT 标签为旧符号表产物、同 §11.1 勘误不可信）+ DWARF 现值（bin md5 353007461f21）。
+> **⚠️ C1 消歧（§13，2026-12-21）**：本节 R6 改标 **CEN-R6**（旧 census/*.baseline.* 系列，`fix_r06_mixed.baseline.log:301462`，RIP 0xffffffff80703765，WRITE，03:43 构建、04:48–05:04 归档），与 NSPROXY-FIXTLB2-ADDENDUM §3.3 的 **SOAK-R6**（soak A 系列，`fix_r06_mixed.log:100108`，RIP 0xffffffff808b6ae0，VA:0x1 READ、rax=0x0，lower_bound 家族，07:03 起）是**两个系列的两个崩溃**、各自属实；「R6」一名两义的标签冲突已消解，凡引 R6 必须带系列限定，两份引文不得互当同一现场。
 
-1. **R6 签名 `finish_page_publication+0x185` 崩溃链 `*( *(self+0x10)+0x20 )` 修正**：该链**仅在非 Cow 变体（Linear/Shared/File）下成立**；Cow 变体下 +0x10 落 CowBackend.page_size@8 = 0x1000，是**合法整数字段**、不是指针（[PUBCH] 探针 k10=0x1000 实测吻合；若 r12=MappingOperation，R6 应崩 VA:0x1020 而非 VA:0x1）。崩溃时 r12 很可能不是 MappingOperation 而是内联 callee 上下文（`finish_page_publication` 已内联，nm 无独立符号）。重建精确链需 R6 时代 objcopy 前 ELF，已被构建覆盖（`/tmp/build_syms` 已空）→ **降级 moot**；结构布局以 DWARF 现值（bin md5 353007461f21）为准，代码变更不影响布局。
+> 勘误人：audit-erratum。证据基线：CEN-R6 崩溃记录 `verify-artifacts/fix_r06_mixed.baseline.log`（`Unhandled #PF @ 0xffffffff80703765, fault_vaddr=VA:0x1, error_code=0x2 (WRITE)`，TrapFrame r12=0xffff8000722c7300、r15=0xffff8000722c7390=r12+0x90；BT 标签为旧符号表产物、同 §11.1 勘误不可信）+ DWARF 现值（bin md5 353007461f21）。
+
+1. **CEN-R6 签名 `finish_page_publication+0x185` 崩溃链 `*( *(self+0x10)+0x20 )` 修正**：该链**仅在非 Cow 变体（Linear/Shared/File）下成立**；Cow 变体下 +0x10 落 CowBackend.page_size@8 = 0x1000，是**合法整数字段**、不是指针（[PUBCH] 探针 k10=0x1000 实测吻合；若 r12=MappingOperation，CEN-R6 应崩 VA:0x1020 而非 VA:0x1）。崩溃时 r12 很可能不是 MappingOperation 而是内联 callee 上下文（`finish_page_publication` 已内联，nm 无独立符号）。重建精确链需 CEN-R6 时代 objcopy 前 ELF，已被构建覆盖（`/tmp/build_syms` 已空）→ **降级 moot**；结构布局以 DWARF 现值（bin md5 353007461f21）为准，代码变更不影响布局。
 
 2. **[PUBCH] 探针方法论教训**：崩溃寄存器链只能当取证线索，**不能当运行时不变量移植进探针**。R3 实样 page= 真堆指针（0xffff8000…）触发 slot<0x10000 误报；CachedPageBacking 仅 8-16B，+0x20 为 OOB 读垃圾。探针已禁用（mod.rs:1437 `skip=true`）。
 
 3. **DWARF 判别式教训**：niche 编码枚举的默认变体（Cow=DEFAULT 无 `DW_AT_discr_value`）判别**必须查 discr_value 是否存在**，不能假设连续编码。
+
+## 13. FORENSICS 一致性勘误（2026-12-21，照 lead 统一口径）
+
+> 来源：cross-audit 跨文档一致性审查 CONSISTENCY-REVIEW.md（39f9802f3）C1/C2/C3/C5/C8。本节只改本文件，ADDENDUM 侧对应项不在本文件范围。原文一律留档不删；就地标注与本节同口径。
+
+1. **C1 R6 消歧（严重）**：本文件的 R6（§12、§11.5 杂项）改标 **CEN-R6**——旧 census/*.baseline.* 系列，`fix_r06_mixed.baseline.log:301462`，`Unhandled #PF @ 0xffffffff80703765, VA:0x1, WRITE`（03:43 构建，04:48–05:04 归档）；NSPROXY-FIXTLB2-ADDENDUM §3.3 的 **SOAK-R6** 为 soak A 系列，`fix_r06_mixed.log:100108`，`Unhandled #PF @ 0xffffffff808b6ae0, VA:0x1, READ`（rax=0x0，lower_bound 家族，07:03 起 soak）。**两个系列两个崩溃、各自属实**，「R6」一名两义的标签冲突已消解：凡引 R6 必须带系列限定（CEN-R6 / SOAK-R6），两份引文不得互当同一现场。
+
+2. **C3 家族口径归一（严重）**：§8.9「panic-A 与 VA:0x10 同一根因」与 §11.3「不同根因、同族手法」两说**归一**为 lead 口径：**同一 corruption 域（小整数落指针槽），VA:0x1/0x10/0x21 同域不同表现、非独立 bug；写者=跨域 UAF 野写（候选①）高度可信，运行时定罪待 probe7/堆打桩**。即 §11.3 的细化版：不同容器/不同触发链（_anchor fat-ptr 两半 vs Node Link 槽）、同一 corruption 域，非独立 bug 亦非同一崩溃链。写者判罪强度同步统一（C4）：**机制级定罪**（写者类=跨域 stale &mut UAF 野写/UAF-after-retirement），**具体写点未点名**（probe7/堆打桩待命中），「拍死」类措辞按此理解。
+
+3. **C5 storm_delta 极性勘误（中）**：§11.5「42-74=慢（探针构建 6.5x 减速）」**作废**——以 PARKGEN-REAP-ANALYSIS.md §0 为准：**42-74=洪水在场=快（收割及时）；543-634=静默=慢**。「基线 450-490」出处不明（ADDENDUM R1-R12 表无对应值，高值段为 543-634）。「6.5x 减速谜」连同归因备选一并挂起，待 storm_delta 定义统一（事件率=10s 窗口 PDDROP 增量）后重算重述。
+
+4. **C2 census 归属标注（严重）**：§8.8 普查为 **CEN 系列**（40 轮 soak_r*，*.baseline.* 04:48–05:04 归档，03:43 构建）。「17 轮 VA:0x1、主力=Arc<FrameAllocation>::drop_slow、真 NsProxy 仅 1 轮、『NsProxy panic』是 misnomer」勘误**保留**；与 ADDENDUM §2「~24 轮 VA:0x1」为**不同阶段口径并存**（系列/计数脚本口径不同，非互斥、非推翻），待 census 脚本口径（b2b2f61f9）复核后统一。
+
+5. **C8 POISON md5 失效注记（轻）**：§1 声明 md5 `8a2d8fba9b269bfb8b7fe6a4035a1e23` **失效**——实测工作树与 `git show HEAD:` 均为 `943f049955d20e45b237342667502ccb`（git 历史仅 179db0740 一版，从未变更），8a2d8fba… 对应原件不明（记错或未入库副本）；`POISON-FORK200-PANIC-FULL.txt` 已消失（2026-12-21 19:51 报 No such file）。§1 证据行按**快照语义**理解：md5 为撰写时点快照声明，复核以入库文件实测为准。
+
+> 本次未处理（CONSISTENCY-REVIEW 其余项，归各自文档责任人）：C6（12 轮 soak PID/轮次-成分映射）、C7（T3 基线双口径 90/100 vs 99-100/100）、C9（ADDENDUM 体积/.sig 声明）、C10（已自愈）、C11（REPRO-RESULTS.md 失效引用）、C12（hunk 计数）、C13（快照类 md5 标注）——见 CONSISTENCY-REVIEW §6 建议表 R6/R7/R9–R12。
