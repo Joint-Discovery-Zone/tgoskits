@@ -3,7 +3,7 @@
 - 树：tree-eef2e439d2f4c843（启动速度全量检查 → mm-ab 组）
 - 分析员：storm-reap（纯静态，未改任何源码/日志）
 - 仓库：/workspace/tgoskits @ zeionl/dsh-on-starryos
-- DWARF 参照：bin md5 353007461f21，WAKESTATE-LAYOUT-AUDIT.md §2.5（ThreadCore=896B，park_generation@336(0x150)、park_sequence@344、ordinary_park_generation@360、wake_batch_next(AtomicPtr)@392、wake_cpu_hint@880、execution_reclaimed@888）
+- DWARF 参照：bin md5 353007461f21（**快照标签，随构建漂移**：当前 bin 已推进为 2108ce4781e7；本报告 DWARF 布局数值系 353007461f21 快照实测，跨构建引用需重取 DWARF 核对），WAKESTATE-LAYOUT-AUDIT.md §2.5（ThreadCore=896B，park_generation@336(0x150)、park_sequence@344、ordinary_park_generation@360、wake_batch_next(AtomicPtr)@392、wake_cpu_hint@880、execution_reclaimed@888）
 
 ---
 
@@ -154,3 +154,22 @@ sync/wait_queue.rs:328-332：`WaitWakeDelivery::Unavailable` → `claim.cancel_s
 | hlt 存在、自旋是 may_wait=false | axcpu/src/arch/x86_64/asm.rs:149,155-160,165；axruntime/src/thread/bootstrap.rs:158-183；ax-task/src/runtime/cpu.rs:97-122；cpu/remote/scheduler.rs:570-596（四条件 + mm-ab 归因遥测） |
 
 **未做**：动态验证（本单为纯静态）；`idle_spin_blocked_*` 具体粘滞项需 mm-ab 遥测数据回填；#2 Retry 退避的 deadline 约束需人工确认。
+
+## 6. storm_delta 口径统一（audit-erratum 勘误补记：只统一定义，不重算）
+
+> 背景：CONSISTENCY-REVIEW.md C5【中】判定 storm_delta 极性与数值区间存在三口径不一致，「6.5x 减速谜」随之被 audit-erratum 挂起。本节以**本报告 §0 的极性（洪水=快、静默=慢）为基准**统一定义与引用纪律。
+
+**定义（canonical）**：`storm_delta` = **10 秒窗口内 guest 内核串口日志中的 `[PDDROP]` 事件行数**（测量：`grep -c PDDROP`）。`[PDDROP]` 为 `ProcessData::drop` 进程退场事件插桩（task/mod.rs:337 附近，procdata+nsproxy 引用+strong 计数释放），故 storm_delta 度量**进程退场事件率**：数值高=该 10s 窗口进程活动强，数值低=低活动。引用 storm_delta 必须连同测量序列（构建、轮次、负载）一并给出，禁止跨文档裸引数字。
+
+**极性基准（以 §0 为准）**：串口洪水在场=快（storm_delta 42-74）；洪水消失/静默=慢（543-634，甚至超基线 450-490）。「相关性翻转」的规范表述即：**慢与低活动/无人收割模式同现，而非被事件洪水拖累**（机制见 §0/§3）。
+
+**各文档引用对照表**：
+
+| 文档 | 引用处 | 数值/极性表述 | 与统一口径的差异 |
+|---|---|---|---|
+| PARKGEN-REAP-ANALYSIS.md（本报告） | §0 | 洪水在场=快（42-74）、洪水消失=慢（543-634，超基线 450-490） | **基准口径** |
+| NSPROXY-PANIC-FORENSICS.md | §11.5 | 探针构建 storm_delta 42-74 vs 基线 450-490，「低值=慢」 | 极性相反：42-74 被挂「慢」；与基准冲突，属不同测量序列混引未定标 |
+| NSPROXY-FIXTLB2-ADDENDUM.md | §5.1 表、§1.2 | R1-R3=74/48/66 与 R4-R7=612/556/543/617 均标「基线」；「543-634 证明各轮工作负载强度同量级」（高值=强负载） | 只用数值量级、不标快慢极性；量级断言可保留，但缺与基准序列的对照 |
+| CONSISTENCY-REVIEW.md | C5 | 判定三口径不一致，建议「事件率=10s 窗口 PDDROP 增量，高=高活动」，并注明 450-490 出处 | 与本节定义一致；450-490 的序列出处仍待定标 |
+
+**结论（一句）**：**「6.5x 减速谜」待定标口径**——同一 storm_delta 数字在不同文档挂载了相反快慢极性，须在同一定义下用同一测量序列重标后方可定量；在此之前 6.5x 仅作方向性线索（idle 烧核与收割滞后同向，见 §3/§4），不作定量结论。

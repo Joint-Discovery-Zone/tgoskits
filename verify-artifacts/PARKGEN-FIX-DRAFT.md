@@ -1,7 +1,7 @@
 # PARKGEN-FIX-DRAFT：#3/#1/#4 最小修复补丁草案（review-ready，未应用）
 
 - 配套判罪报告：`verify-artifacts/PARKGEN-REAP-ANALYSIS.md`（commit 0833ccc06，结论：主线候选「部分可行」）。
-- 补丁文件：`verify-artifacts/PARKGEN-FIX-DRAFT.patch`（unified diff，7 文件 20 hunk，`git apply --check` 已在本树验证干净通过）。
+- 补丁文件：`verify-artifacts/PARKGEN-FIX-DRAFT.patch`（unified diff，7 文件 18 hunk（以 patch 文件内 `@@` 行实测计数为准），`git apply --check` 已在本树验证干净通过）。
 - **本草案绝不应用到源码**：fix-tlb2 的 soak A/B 每轮构建会捡走工作区改动，10/10 判定点前动内核源码=污染实验。补丁只作为评审材料存在。
 - 对齐 mm-ab 已有 idle 归因遥测（`components/ax-task/src/runtime/idle_telemetry.rs`，mm-ab 任务产物），#3 是**扩展**该接口（新增 SPIN_STREAK/FORCED_HALTS 计数与 `record_spin` 决策函数），不重复造遥测。
 - 补丁中所有新增行为均带 `// Dev (storm-reap):` 注释，便于实验后整体移除。
