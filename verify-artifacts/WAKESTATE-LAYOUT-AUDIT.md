@@ -2,7 +2,7 @@
 
 - 作者：layout-audit（静态审计线，独立于 fix-tlb2 实验线）
 - 日期：2026-12-21
-- **DWARF 校准勘误（bin md5 353007461f21）**：2026-12-21，audit-erratum 以 starryos ELF DWARF（rustc 1.102.0-nightly (8eb778d04 2026-11-12)，`-Cdebuginfo=2`，全量 dump `/tmp/dwarf_full.txt` 30,499,391 行）实测校准 §2 全部偏移；「声明序 8B 推演」表保留作对照，勘误正文见 **§2.5**。
+- **DWARF 校准勘误（bin md5 353007461f21〔快照标签，随构建漂移〕）**：2026-12-21，audit-erratum 以 starryos ELF DWARF（rustc 1.102.0-nightly (8eb778d04 2026-11-12)，`-Cdebuginfo=2`，全量 dump `/tmp/dwarf_full.txt` 30,499,391 行）实测校准 §2 全部偏移；「声明序 8B 推演」表保留作对照，勘误正文见 **§2.5**。
 - 仓库：/workspace/tgoskits @ zeionl/dsh-on-starryos（基线 HEAD 9bd458c93 取证时点；审计期间 fix-tlb2 补丁①② 未提交于工作区）
 - 方法：纯静态（源码/grep/git 历史推演）。**未跑构建/未取 DWARF**（实验窗口归 fix-tlb2 独占）。
 - 约束遵守：未修改任何代码文件；WTRACE/NSCTOR/NSDROP 插桩宏已与原始逻辑区分（wake_state.rs 写点周边无插桩宏，为原始逻辑）。
@@ -16,7 +16,7 @@
 
 1. 候选 3（dangling/ZST/判别式整数化）：**8 项排除、2 项坐实为「形态可疑但机制封闭」**。全库唯一以字面 0x1 写入指针形槽的生产写点是 IDR/IDA 哨兵（idr.rs:66-67），但其消费面只做空判/擦除，与对象指针 xarray 隔离，无引爆路径。
 2. wake_state 布局共识：**kernel 侧对 park_generation/wake_state 零布局认知**（全树 grep 零命中），跨库边界仅 4 个 repr(Rust) by-value 类型（ThreadExtension/View/ThreadHandle/ThreadWakeHandle）+ 1 个 repr(C) ops 表。ThreadCore 是 ax-task 内部 pub(crate) 类型，「kernel 侧对 ThreadCore 布局认知 stale」**在源码层面结构上不存在**，仅可能经「混编（stale artifact/跨 rustc 布局方言）」成立。
-3. 关键推演：**park_generation 的字节偏移全历史稳定**（#1..#23 字段自引入起零变化；#2357 的 3 字段插入发生在 #23 之后）——`park_generation.store(1)`（wake_state.rs:130）即使在混编下也落点正确，**无法**按「落错偏移盖 Arc 槽」机制产生 0x1 签名。能产生该签名的只剩 wild-self（对象基址错）场景，而它需要野指针先行存在 = 假说 A 的子机制。 **⚠️勘误（§2.5，bin md5 353007461f21）**：「偏移全历史稳定」仅对**声明序**成立（DWARF 实测物理布局为对齐全局重排，park_generation 实测 @336/0x150，非推演 0x1F8）；「无法按落错偏移盖 Arc 槽」对 Arc 槽仍成立（最近 Arc sched@440，+104B），但第二写点 ordinary_park_generation@360 距 wake_batch_next(AtomicPtr)@392 仅 32B，跨方言漂移可命中原始指针槽（0x1 入指针形槽）——详见 §2.5.4。
+3. 关键推演：**park_generation 的字节偏移全历史稳定**（#1..#23 字段自引入起零变化；#2357 的 3 字段插入发生在 #23 之后）——`park_generation.store(1)`（wake_state.rs:130）即使在混编下也落点正确，**无法**按「落错偏移盖 Arc 槽」机制产生 0x1 签名。能产生该签名的只剩 wild-self（对象基址错）场景，而它需要野指针先行存在 = 假说 A 的子机制。 **⚠️勘误（§2.5，bin md5 353007461f21〔快照标签，随构建漂移〕）**：「偏移全历史稳定」仅对**声明序**成立（DWARF 实测物理布局为对齐全局重排，park_generation 实测 @336/0x150，非推演 0x1F8）；「无法按落错偏移盖 Arc 槽」对 Arc 槽仍成立（最近 Arc sched@440，+104B），但第二写点 ordinary_park_generation@360 距 wake_batch_next(AtomicPtr)@392 仅 32B，跨方言漂移可命中原始指针槽（0x1 入指针形槽）——详见 §2.5.4。
 4. 「KernelThreadHandle drop 7 字段 vs 构造 4 字段」线索：**证伪**（详见 §2.3），全库（含历史）无任何「drop 触达字段集 ≠ 构造字段集」的结构。
 
 ---
@@ -79,10 +79,10 @@
 |----------|------|
 | repr 标注 | ThreadCore/ThreadHandle/ThreadWakeHandle/ThreadExtension/ThreadExtensionView 均 **repr(Rust)**；仅 `ThreadExtensionOps` 有 repr(C)（有意为之的 ABI 面）。repr(Rust) 布局=编译器自由（理论不保证） |
 | 字段顺序/字段数 | kernel 侧无镜像结构 → 无「两边认知」可比对。跨库共识唯一载体 = by-value 传递的 4 个 repr(Rust) 类型：ThreadHandle/ThreadWakeHandle（2×Arc=16B，**自 5a5e66935 引入起字段零变化**）、ThreadExtension（5 字段）、ThreadExtensionView（3 字段） |
-| AtomicU64 vs Arc 槽偏移 | **⚠️勘误推翻本行末句（DWARF，bin md5 353007461f21，见 §2.5）**。实测 Arc/指针槽分布：`scheduler_tick_work@16`（**无 Arc 槽**⚠️——`SchedulerTickGate.state` 为 `Atomic<u64>` 状态字，推演「内含 Arc gate」不成立）、`execution@112`（Option\<Arc\>）、`scheduler_tick_cpu_time@120`（Option\<Arc\>）、`affinity_completion@264`（72B，内含 VecDeque buf 堆指针 @+0）、`wake_batch_next@392`（AtomicPtr，原始指针）、`sched@440`、`state@448`、`reap_signal@456`（均 Arc）。`park_generation` 实测 **@336**。**实测 sched/state/reap_signal 三个 Arc 槽与 wake_batch_next 均在 park_generation 之后** |
+| AtomicU64 vs Arc 槽偏移 | **⚠️勘误推翻本行末句（DWARF，bin md5 353007461f21〔快照标签，随构建漂移〕，见 §2.5）**。实测 Arc/指针槽分布：`scheduler_tick_work@16`（**无 Arc 槽**⚠️——`SchedulerTickGate.state` 为 `Atomic<u64>` 状态字，推演「内含 Arc gate」不成立）、`execution@112`（Option\<Arc\>）、`scheduler_tick_cpu_time@120`（Option\<Arc\>）、`affinity_completion@264`（72B，内含 VecDeque buf 堆指针 @+0）、`wake_batch_next@392`（AtomicPtr，原始指针）、`sched@440`、`state@448`、`reap_signal@456`（均 Arc）。`park_generation` 实测 **@336**。**实测 sched/state/reap_signal 三个 Arc 槽与 wake_batch_next 均在 park_generation 之后** |
 | 构造 vs Drop | `ThreadCore::new`（handle/mod.rs:542+）**41/41 字段逐一初始化**；`ThreadHandle`/`ThreadWakeHandle` Drop 仅触达其 2 字段，与构造一致。无字段清单错位 |
 
-**「当前构建实际布局」vs「理论上不保证」**：rustc（nightly-2026-11-13）对 repr(Rust) 按对齐降序重排字段。ThreadCore 含 4/1 对齐字段（`wake_cpu_hint`/`sleep_timer_cpu`: AtomicU32、`execution_reclaimed`/`effective_deadline_active`/`wake_batch_linked`: AtomicBool）→ 实际布局**不等于**声明序（bool/u32 尾移）。本审计的偏移表为声明序 8B 粒度推演；精确值以 DWARF 为准（勘误：DWARF 已取，见 §2.5，bin md5 353007461f21）。理论上 repr(Rust) 跨构建/跨 rustc 版本零保证。
+**「当前构建实际布局」vs「理论上不保证」**：rustc（nightly-2026-11-13）对 repr(Rust) 按对齐降序重排字段。ThreadCore 含 4/1 对齐字段（`wake_cpu_hint`/`sleep_timer_cpu`: AtomicU32、`execution_reclaimed`/`effective_deadline_active`/`wake_batch_linked`: AtomicBool）→ 实际布局**不等于**声明序（bool/u32 尾移）。本审计的偏移表为声明序 8B 粒度推演；精确值以 DWARF 为准（勘误：DWARF 已取，见 §2.5，bin md5 353007461f21〔快照标签，随构建漂移〕）。理论上 repr(Rust) 跨构建/跨 rustc 版本零保证。
 
 ### 2.3 「KernelThreadHandle drop 7 字段 vs 构造 4 字段」线索复核 → **证伪**
 
@@ -128,8 +128,8 @@
 
 **推演结论（⚠️ 本段已被 §2.5 DWARF 勘误部分推翻，以下为原文留档）**：`park_generation.store(next=1)` 落错偏移盖 Arc 槽的**直接机制（B1/B2）不成立**——偏移全历史稳定、且最近 Arc 槽（reap_signal ≈0x1A0）距离写点约 −88B，布局方言漂移量级（±48B）够不到任何 Arc 槽。唯一能产生家族签名的布局向量是 B3 wild-self，而它以野指针为前提。
 
-**勘误后结论（DWARF，bin md5 353007461f21，详见 §2.5.4）**：实测写点 park_generation@336、reap_signal@456（写点在槽**前** 120B，方向与推演相反）；最近 Arc 槽 = sched@440（+104B）。**Arc 槽路径维持排除**（+104B/+80B > ±48B 漂移窗）；**⚠️勘误推翻原判断：指针槽路径翻案**——ordinary_park_generation 写点@360 距 wake_batch_next(AtomicPtr)@392 仅 +32B，落在漂移窗内，B2 可产生「代数=0x1 入原始指针槽」的家族同形签名；且 ±48B 漂移上界来自已被推翻的「声明序+尾移」模型（实测为对齐全局重排），跨方言漂移量无静态上界，B1/B2 由「不成立」降级为「Arc 槽路径排除、指针槽路径未排除」。B3 wild-self 仍以野指针为前提（= 假说 A 子机制）不变。
-### 2.5 DWARF 实测勘误（bin md5 353007461f21，2026-12-21，audit-erratum）
+**勘误后结论（DWARF，bin md5 353007461f21〔快照标签，随构建漂移〕，详见 §2.5.4）**：实测写点 park_generation@336、reap_signal@456（写点在槽**前** 120B，方向与推演相反）；最近 Arc 槽 = sched@440（+104B）。**Arc 槽路径维持排除**（+104B/+80B > ±48B 漂移窗）；**⚠️勘误推翻原判断：指针槽路径翻案**——ordinary_park_generation 写点@360 距 wake_batch_next(AtomicPtr)@392 仅 +32B，落在漂移窗内，B2 可产生「代数=0x1 入原始指针槽」的家族同形签名；且 ±48B 漂移上界来自已被推翻的「声明序+尾移」模型（实测为对齐全局重排），跨方言漂移量无静态上界，B1/B2 由「不成立」降级为「Arc 槽路径排除、指针槽路径未排除」。B3 wild-self 仍以野指针为前提（= 假说 A 子机制）不变。
+### 2.5 DWARF 实测勘误（bin md5 353007461f21〔快照标签，随构建漂移：当前 bin md5=2108ce4781e7（2026-12-21 实测）〕，2026-12-21，audit-erratum）
 
 > 校准源：starryos ELF DWARF（rustc 1.102.0-nightly (8eb778d04 2026-11-12)，`-Cdebuginfo=2`；全量 dump `/tmp/dwarf_full.txt` 30,499,391 行，grep/awk 查询）。ThreadCore DIE 全 66 个 CGU 一致（byte_size=896、align=8），`reap_signal` 全 CU 同偏移。**rustc 对齐降序重排确认：声明序≠物理序**，本节全部为物理实测值。
 
@@ -252,7 +252,7 @@ NsProxy 实测 48B、align 8、**6 槽全 Arc、声明序即物理序**：`uts_n
 
 - `wake_state.rs:130/132` 的 `next` 从 1 起步，与 `dangling()=0x1`/IDA 哨兵同值。建议 `park_sequence` 初值改为 `0x100`（或代数高位置 magic 位），使「代数落错槽」的值不再与指针形哨兵同值。
 - 同时在 store 前 `debug_assert!(next >= 0x100)`，把误写尽早暴露。
-- DWARF 勘误确认（bin md5 353007461f21）：**patch4-④ 目标字段实测存在**——`park_sequence@344(0x158)`（Atomic<u64>）、`park_generation@336(0x150)`、`ordinary_park_generation@360(0x168)`，字段名与两处写点（wake_state.rs:130/132）均无误。
+- DWARF 勘误确认（bin md5 353007461f21〔快照标签，随构建漂移〕）：**patch4-④ 目标字段实测存在**——`park_sequence@344(0x158)`（Atomic<u64>）、`park_generation@336(0x150)`、`ordinary_park_generation@360(0x168)`，字段名与两处写点（wake_state.rs:130/132）均无误。
 
 ### 3.5 小整数哨兵消除（S1/S2 收口）
 
@@ -276,10 +276,10 @@ NsProxy 实测 48B、align 8、**6 槽全 Arc、声明序即物理序**：`uts_n
 | B3 wild-self 可命中 Arc 槽，但以野指针先行存在为前提 = A 的子机制 | 并入 A | — |
 | 语义混淆型（候选 3）未坐实任何直接路径 | C ≈5% | 低 |
 
-> **⚠️ 勘误补充（DWARF，bin md5 353007461f21，§2.5）**：本节权重框架维持 A≈75%/B≈20%/C≈5%、候选 3 排除清单不受影响（勘误只修正排除论据的算术，未产生 B 的正证据）。但上表「park_generation 偏移全历史稳定（§2.4）：代数 store 无法按落错偏移机制盖 Arc 槽」一条按 §2.5.4 修正：Arc 槽部分维持排除（实测 +104B/+80B），wake_batch_next 指针槽路径翻案为未排除（ordinary_park_generation +32B 落入漂移窗）；B1 偏移不变性论证失效（物理布局为全局重排）；B′ 行「其直接产出是真指针/计数错乱而非 0x1」修正为「漂移落 wake_batch_next 时产出即 0x1 入指针槽」。
+> **⚠️ 勘误补充（DWARF，bin md5 353007461f21〔快照标签，随构建漂移〕，§2.5）**：本节权重框架维持 A≈75%/B≈20%/C≈5%、候选 3 排除清单不受影响（勘误只修正排除论据的算术，未产生 B 的正证据）。但上表「park_generation 偏移全历史稳定（§2.4）：代数 store 无法按落错偏移机制盖 Arc 槽」一条按 §2.5.4 修正：Arc 槽部分维持排除（实测 +104B/+80B），wake_batch_next 指针槽路径翻案为未排除（ordinary_park_generation +32B 落入漂移窗）；B1 偏移不变性论证失效（物理布局为全局重排）；B′ 行「其直接产出是真指针/计数错乱而非 0x1」修正为「漂移落 wake_batch_next 时产出即 0x1 入指针槽」。
 
 **一句话**：静态审计把「布局共识脆弱」的理论风险坐实为「结构上窄」（4 个 repr(Rust) by-value 类型 + 混编前提），把「0x1 落 Arc 槽」的布局机制**推演排除**；0x1 家族签名的产生仍以野写者（UAF-after-retirement）为最优解释。patch4 的价值在于收窄残余 20%（混编/方言子场景）并消除 0x1 巧合放大器。
 
 ---
 
-*附：审计方法备注——本线未执行 cargo/构建（fix-tlb2 独占实验窗口）；偏移表为代码推演（声明序 8B 粒度），「当前构建实际布局」需 DWARF/反汇编旁证后校准（✅ 已由 §2.5 DWARF 勘误完成校准，bin md5 353007461f21）。WTRACE/NSCTOR/NSDROP 插桩宏干扰已排除（wake_state.rs:43/130/132 为原始逻辑，周边无插桩）。*
+*附：审计方法备注——本线未执行 cargo/构建（fix-tlb2 独占实验窗口）；偏移表为代码推演（声明序 8B 粒度），「当前构建实际布局」需 DWARF/反汇编旁证后校准（✅ 已由 §2.5 DWARF 勘误完成校准，bin md5 353007461f21〔快照标签，随构建漂移〕）。WTRACE/NSCTOR/NSDROP 插桩宏干扰已排除（wake_state.rs:43/130/132 为原始逻辑，周边无插桩）。*

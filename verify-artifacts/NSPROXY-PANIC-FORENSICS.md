@@ -102,7 +102,7 @@ Unhandled #PF @ 0xffffffff806cfa87, fault_vaddr=VA:0x10, error_code=0x0 (PageFau
 rip 固定 `0xffffffff806cfa87`、fault_vaddr 固定 `VA:0x10`、READ 页错误。**读 NULL+0x10 = 0x10 →「内核对象指针被清零→解引用」根因确凿**。
 
 ### 8.2 根因函数 + 写坏字段（objdump 反汇编 faulting rip，symbolizer 可用）
-**`CowBackend::prepare_cow_fault_inner`**（`os/StarryOS/kernel/src/mm/aspace/backend/cow.rs:1151`，COW fault 路径）：
+**`CowBackend::prepare_cow_fault_inner`**（`os/StarryOS/kernel/src/mm/aspace/backend/cow.rs:1151`，COW fault 路径；⚠️行号快照：1151 为修复前快照行号，现 `prepare_cow_fault_inner` @ :1180（漂移 +29），引用以函数名为主）：
 ```asm
 mov    0x10(%r14),%rcx        ; rcx = *(r14+0x10)   某对象
 mov    0x20(%rcx),%rax        ; rax = *(rcx+0x20)   test null → je 跳过
@@ -134,10 +134,10 @@ ASV tag 一次没打（asv={}）——**这条 panic 不走 address-space-valida
   ② 找**写该字段的代码路径**：grep `page = None`、`CachedPageFrame` drop/replace、`CachedPageBacking` 构造/退役、`page.frame().set_provider/clear`、cache reclaim/evict/writeback 完成回调——确定「退役置 None」的精确写点。
   ③ owner 记账式写监听：在 +0x28 字段（backing 内层）写点前后打印「写者(函数+epoch)+新旧值」，配合已稳复现的 fork200/mixed 压测，抓到「谁在 COW fault 期间把它清零」。
   ④ 判别 UAF-复用 vs 主动置0：看 backing 退役是否伴随 Arc/CachedPageFrame 的 free（若 free 后复用写0=跨域复用假说；若退役路径显式 `page=None`/`frame=None` 而对象未 free=主动置0，即 Option drop glue）。
-- 复现器（2/2 稳定）与根因函数（cow.rs:1151 prepare_cow_fault_inner）已固定；soak 持续跑攒命中率。
+- 复现器（2/2 稳定）与根因函数（cow.rs:1151=修复前快照行号，现 :1180；prepare_cow_fault_inner）已固定；soak 持续跑攒命中率。
 
 ### 8.6 谁清零 —— 具体机制（假说②「退役/drop-glue 置 0」）
-> **【勘误 2026-12-21 fix-tlb2】**：本节原结论「退役主动置 0（`_anchor=None` 置空点）」**不成立**——全仓 grep 证明 `_anchor` 构造后从不被写（仅 `objects.rs:121/143/174/198` 四个 FrameAllocation 构造点初始化；`_anchor = None` / `take()` 形式的写者不存在；`CachedPageFrame::drop { self.page.take() }`（page.rs:225）是真实写点但写的是自身 page 槽，不是 _anchor）。精确写者 = 退役**释放路径**（对象 free 后 slab 复用/野写），机制级证据链见 §8.9。本节读侧分析仍有效；写侧结论以 §8.9 为准。
+> **【勘误 2026-12-21 fix-tlb2】**：本节原结论「退役主动置 0（`_anchor=None` 置空点）」**不成立**——全仓 grep 证明 `_anchor` 构造后从不被写（仅 `objects.rs` 四个 FrameAllocation 构造点初始化（⚠️双锚标注勘误 2026-12-21：ctor 开行 `:121/:143/:171/:195`、`_anchor` 初始化行 `:125/:147/:178/:202`；原「121/143/174/198」系混锚，121/143 对 ctor 开行✓、174/198 与两锚均不符（对 ctor 开行 +3、对初始化行 −4））；`_anchor = None` / `take()` 形式的写者不存在；`CachedPageFrame::drop { self.page.take() }`（page.rs:225）是真实写点但写的是自身 page 槽，不是 _anchor）。精确写者 = 退役**释放路径**（对象 free 后 slab 复用/野写），机制级证据链见 §8.9。本节读侧分析仍有效；写侧结论以 §8.9 为准。
 
 **读侧**（COW fault，`prepare_cow_fault_inner` → `source.backing.copy_to`）：
 - `CachedPageBacking::copy_to`（`fs/ax-fs-ng/src/file/page.rs:170`）：`let _bytes = self.frame.bytes.lock(); let source = self.frame.address() as *const u64;`——读 `self.frame`（`Arc<CachedPageFrame>`）。
@@ -154,7 +154,7 @@ ASV tag 一次没打（asv={}）——**这条 panic 不走 address-space-valida
 - **写监听落点**：`Drop for CachedPageFrame::drop` 的 `page.take()`、`CachedPagePin::retire_invalidated`、PageObject provider 槽写点——三处打「写者+epoch+新旧值」tag，配稳复现压测抓清零者。
 
 ### 8.7 provider() UAF 窗口（根因机制定案 —— UAF-after-retirement）
-**关键实现**（`os/StarryOS/kernel/src/mm/aspace/objects.rs:99-103`）：
+**关键实现**（`os/StarryOS/kernel/src/mm/aspace/objects.rs:99-103`；⚠️修复前快照：补丁①前 `provider` 为 `Option<&T>` @ :99-103，现状 provider @ :105-106 `Option<Arc<T>>`（`_anchor.clone()?.downcast`），引用以函数名为主）：
 ```rust
 pub struct FrameLease { paddr: PhysAddr, bytes: usize, allocation: Arc<FrameAllocation> }
 // FrameAllocation { base, bytes, release: Option<FrameRelease>, _anchor: Option<Arc<dyn Any + Send + Sync>> }
@@ -182,7 +182,7 @@ pub(crate) fn provider<T: Any + Send + Sync>(&self) -> Option<&T> {
 | PC | 函数 | fault VA | fork200 | mixed | 合计 |
 |---|---|---|---|---|---|
 | 0xffffffff807e87ed | `Arc<FrameAllocation>::drop_slow` | 0x1 | 10 | 3 | **13** |
-| 0xffffffff806cfa87 | `CowBackend::prepare_cow_fault_inner`（cow.rs:1151） | 0x10 | 1 | 3 | **4** |
+| 0xffffffff806cfa87 | `CowBackend::prepare_cow_fault_inner`（cow.rs:1151，修复前快照行号，现 :1180） | 0x10 | 1 | 3 | **4** |
 | 0xffffffff807e88b4 | `page_index::rebalance` | 0x31 | 2 | 2 | **4** |
 | 0xffffffff807e90e0 | `CowPageIndex::prune_one` | 0x1 | 1 | 1 | **2** |
 | 0xffffffff807e883e | `page_index::take_min` | 0x21 | 0 | 1 | 1 |
@@ -282,7 +282,7 @@ pub(crate) fn provider<T: Any + Send + Sync>(&self) -> Option<&T> {
 2. 变体判别修复 `skip if d==3||d==4` 失败于 **Cow=DEFAULT 变体**——niche/默认编码枚举**必须查 DW_AT_discr_value 是否存在**，不能假设连续编码。二次修复 `skip unless d==5||d==6`（仅 Shared/File 走链检查）后静默。
 3. grep 探针标记要按原文写（`[NSPROBE] active` 的中括号导致一次误报「标记 0 次」）。
 
-**探针轮早期数据（12 轮 soak，PID 183376，07:03 起）**：[NSNEW BAD]/[NSDROPX BAD] **零命中**（grep 不受串口洪水影响，可信）——NsProxy 六槽句柄路径暂无腐蚀迹象；[NSPROBE] active 在。R1 fork200 timeout 无 panic、R2 mixed 在跑（洪水核），R3 起=修复核。
+**探针轮早期数据（12 轮 soak，PID 183378，07:03 起）**：[NSNEW BAD]/[NSDROPX BAD] **零命中**（grep 不受串口洪水影响，可信）——NsProxy 六槽句柄路径暂无腐蚀迹象；[NSPROBE] active 在。R1 fork200 timeout 无 panic、R2 mixed 在跑（洪水核，基线轮），R1-R7=基线（fix 前）、R8 起=fix+probe6。〔⚠️C6 勘误 2026-12-21：原记「PID 183376…R3 起=修复核」有误——以 ADDENDUM §5.1/soak A 状态日志为准：PID 183378（183376 疑为 python 父进程 PID 或笔误）、R1-R7=基线、R8 起=fix+probe6（R5/R6 panic 08:10/08:17 落基线段佐证）〕
 
 **6.5x 减速谜（open）**：探针构建 storm_delta（=grep -c PDDROP 10 秒窗口）42-74 vs 基线 450-490。已排除：串口流量（探针版流量远低于基线仍慢）、frame-pointers（rustc 调用行固有参数 `-Cdebuginfo=2 -Cstrip=none -Cforce-frame-pointers=yes`，全构建共有）。备选：①探针构建优化退化；②**减速本身是腐败症状**（page_index 树退化→遍历变慢；retirement 链腐蚀→内存压力）。判别实验：每轮记录 storm_delta × 崩溃签名相关性（page_index 族随减速同消长=假说②）。
 
@@ -321,4 +321,6 @@ R3（静默 skip 后）洪水仍续且 page= 为真堆指针（0xffff8000…）�
 
 5. **C8 POISON md5 失效注记（轻）**：§1 声明 md5 `8a2d8fba9b269bfb8b7fe6a4035a1e23` **失效**——实测工作树与 `git show HEAD:` 均为 `943f049955d20e45b237342667502ccb`（git 历史仅 179db0740 一版，从未变更），8a2d8fba… 对应原件不明（记错或未入库副本）；`POISON-FORK200-PANIC-FULL.txt` 已消失（2026-12-21 19:51 报 No such file）。§1 证据行按**快照语义**理解：md5 为撰写时点快照声明，复核以入库文件实测为准。
 
-> 本次未处理（CONSISTENCY-REVIEW 其余项，归各自文档责任人）：C6（12 轮 soak PID/轮次-成分映射）、C7（T3 基线双口径 90/100 vs 99-100/100）、C9（ADDENDUM 体积/.sig 声明）、C10（已自愈）、C11（REPRO-RESULTS.md 失效引用）、C12（hunk 计数）、C13（快照类 md5 标注）——见 CONSISTENCY-REVIEW §6 建议表 R6/R7/R9–R12。
+6. **C6 soak 身份/轮次-成分勘误（闭环，2026-12-21）**：§11.5 探针轮早期数据段「PID 183376…R3 起=修复核」**更正**为 **PID 183378、R1-R7=基线（fix 前）、R8 起=fix+probe6**（ADDENDUM §5.1 口径正确，soak A 状态日志 R1-R10 逐轮佐证，R5/R6 panic 08:10/08:17 落基线段）；PID 183376 疑为 python 父进程 PID 或笔误。
+
+> 本次未处理（CONSISTENCY-REVIEW 其余项，归各自文档责任人）：C7（T3 基线双口径 90/100 vs 99-100/100）、C9（ADDENDUM 体积/.sig 声明）、C10（已自愈）、C11（REPRO-RESULTS.md 失效引用）、C12（hunk 计数）——见 CONSISTENCY-REVIEW §6 建议表 R7/R9–R12。（C6 已由本节第 6 条闭环；C13 中本文件部分已闭环，WAKESTATE bin md5 快照标签注记见 WAKESTATE-LAYOUT-AUDIT.md 2026-12-21 audit-erratum 勘误。）

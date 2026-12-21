@@ -106,7 +106,7 @@ storm_delta 相关性翻转可由此完整解释：洪水在场=高活动=doorbe
 
 ### 2.4 Unavailable 唤醒 requeue 缝隙（唯一「通知可能没人接手」的路径）
 
-sync/wait_queue.rs:328-332：`WaitWakeDelivery::Unavailable` → `claim.cancel_selected()`（dispatch/wake/request.rs:185-191）+ `waiters[index].requeue_after_unavailable()` → waiter 回 Queued 等**下一次** notify。若该次 `notify_one` 是最后一次通知（条件已被消费、不再有事件），requeue 的 waiter 睡到 deadline；无 deadline 者长睡。触发条件：`select_wake_target` 返回 None（无可用目标 CPU——单核 + CPU 下线/迁移竞态窗口）。量级小、有 `arm_deadline` 的调用方有兜底，但这是闭环中**唯一**「产生完成、收割悬空」的真实缝隙。
+sync/wait_queue.rs:328-332〔行号快照，随 WIP 漂移：现 324-332〕：`WaitWakeDelivery::Unavailable` → `claim.cancel_selected()`（dispatch/wake/request.rs:185-191）+ `waiters[index].requeue_after_unavailable()` → waiter 回 Queued 等**下一次** notify。若该次 `notify_one` 是最后一次通知（条件已被消费、不再有事件），requeue 的 waiter 睡到 deadline；无 deadline 者长睡。触发条件：`select_wake_target` 返回 None（无可用目标 CPU——单核 + CPU 下线/迁移竞态窗口）。量级小、有 `arm_deadline` 的调用方有兜底，但这是闭环中**唯一**「产生完成、收割悬空」的真实缝隙。
 
 ---
 
@@ -129,7 +129,7 @@ sync/wait_queue.rs:328-332：`WaitWakeDelivery::Unavailable` → `claim.cancel_s
 | 1 | **收割点前移/加吞吐**：`service_deferred_task_work`（deferred_work.rs:124-200）把 Deadline 与 SchedulerTick 类限额从每轮 1 提到小批（如 `min(remaining, 8)`，仍按类内序消费）；或对 Retry 自续风暴（deferred_work.rs:202-256）单次 claim 多件 | 风暴 backlog 排空时间 ∝N → ∝N/8；低活动段 reaper 醒一次多吃一批，直接针对「收割不及时」 | Deadline 回调顺序语义：类内谓词已保证次序，批量仍按序消费即可保住；需复核 exit 回调依赖次序（类间 round-robin 游标不变即安全） |
 | 2 | **Retry 风暴退避**：SchedulerTick Retry 项改为「自续前先让出并标记 pending，由 reaper 下轮批量取」，避免 1 件/轮 空转循环 | 降低 Retry 风暴期 reaper yield 自旋占比 | Retry 语义是刻意的（RT 抢占决策一致性）；退避会拉长单件处理延迟，需确认无 deadline 隐含约束 |
 | 3 | **idle hlt（实际是「消粘滞 + 自旋退避」）**：先用 mm-ab 的 idle_spin_blocked_{req,resched,remote,queue} 定位粘滞项；对 `queued≠0 但不可选`/`remote 恒真` 类粘滞加退避（自旋 N 轮后强制 sti;hlt 一拍），或修正粘滞谓词本身 | 释放宿主核给 QEMU 计时/IO 线程 → 墙钟恢复；预期对 6.5x 减速与 storm_delta 翻转同时见效 | hlt 到 IPI/时钟中断的唤醒延迟增加（µs 级）；退避参数过激会拉长唤醒延迟。注意：唤醒语义已由 sti;hlt 窗口注释保证，不会丢中断 |
-| 4 | **Unavailable requeue 兜底**（sync/wait_queue.rs:328-332 + dispatch/wake/request.rs:185-191）：`notify_one` 遍历后若曾发生 Unavailable requeue，返回值携带「需重试」给生产者，或给 requeue waiter 强制 arm 一个短 deadline 兜底 | 封闭唯一「通知悬空」缝隙 | 触发窗口窄（select_wake_target 失败）；改动小、风险低 |
+| 4 | **Unavailable requeue 兜底**（sync/wait_queue.rs:328-332〔行号快照，随 WIP 漂移〕 + dispatch/wake/request.rs:185-191）：`notify_one` 遍历后若曾发生 Unavailable requeue，返回值携带「需重试」给生产者，或给 requeue waiter 强制 arm 一个短 deadline 兜底 | 封闭唯一「通知悬空」缝隙 | 触发窗口窄（select_wake_target 失败）；改动小、风险低 |
 | 5 | （旁证联动）soft-expiry 批消费节奏：ktimer worker 的 `promote_due_task_deadlines_in_base` budget 与 batch_limit 若风暴期不足，超时唤醒整体延后——调 budget 或 park commit 兜底覆盖面（现只兜自身注册） | 超时类唤醒延迟下降 | 与 mprotect ~100µs shootdown IPI 屏障同属 mm-ab 组议题，仅参考、不在本单修 |
 
 **推荐最小集：#3（idle 粘滞定位 + 退避）+ #1（收割吞吐）**；#4 顺手封缝，#2/#5 观察后再定。
@@ -150,7 +150,7 @@ sync/wait_queue.rs:328-332：`WaitWakeDelivery::Unavailable` → `claim.cancel_s
 | deferred work 每类每轮 1 件 + Retry 自续风暴 | task_system/deferred_work.rs:124-200（游标 round-robin）、:202-256（Retry）、:44-74（publish） |
 | reaper 唯一消费者、循环与 Doorbell 无丢失唤醒 | runtime/service/reclaim.rs:71-83,88-154；runtime/delivery/work.rs（publish/claim_pending/reassert_pending） |
 | soft-expiry 批有界 + park commit 自身兜底 | cpu/remote/deadline.rs:291,317,357-370,386-400,423-455；park_exit/park_commit.rs:50-56；cpu/local/owner_deadline.rs:367-377,481-483 |
-| Unavailable requeue 缝隙 | sync/wait_queue.rs:328-332；dispatch/wake/request.rs:185-191 |
+| Unavailable requeue 缝隙 | sync/wait_queue.rs:328-332〔行号快照，随 WIP 漂移〕；dispatch/wake/request.rs:185-191 |
 | hlt 存在、自旋是 may_wait=false | axcpu/src/arch/x86_64/asm.rs:149,155-160,165；axruntime/src/thread/bootstrap.rs:158-183；ax-task/src/runtime/cpu.rs:97-122；cpu/remote/scheduler.rs:570-596（四条件 + mm-ab 归因遥测） |
 
 **未做**：动态验证（本单为纯静态）；`idle_spin_blocked_*` 具体粘滞项需 mm-ab 遥测数据回填；#2 Retry 退避的 deadline 约束需人工确认。
