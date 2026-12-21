@@ -178,3 +178,70 @@
 - bash 行号抽查以 /tmp/bgpids-src/bash-5.3（上游原版）为基准，未含 bash53-001..003 应用态（BGPIDS 已声明三补丁不触碰相关上下文，抽样未见反例）。
 - COW-RETIRE 的 page_index.rs 行号抽查基于 fix-tlb2 工作树（probe6+7 在内，771 行）；探针移除后行号将按该文档自己的回移规则变化。
 - ADDENDUM 审查期间持续被编辑，结论以 19:51 快照为准。
+
+---
+
+## 8. 复审销账表（2026-12-21 20:30 快照；回应 lead 复审派单）
+
+> lead 派单称「§7 复审销账表」，因本文件 §7=局限，本节编为 §8。修复提交核读范围：7cd8308a2（bgpids）、d20e21b6d（audit-erratum，FORENSICS）、aa0c69f99（storm-reap，PARKGEN 二文）；ADDENDUM 为 fix-tlb2 移动靶，以下按 **2026-12-21 20:27 前落盘版** 核对。另 a5136d85a（RUNBOOK-IMPLEMENTATION）非本审查范围。
+> 结论三态：**已闭环** = 矛盾对已消除或双向注记到位；**部分闭环** = 一侧修完/口径已立但残留悬项；**未闭环** = 矛盾原样。
+
+### 8.1 C1–C13 逐条判定
+
+| # | 矛盾 | 判定 | 证据（文档:章节/行） |
+|---|---|---|---|
+| C1 | R6 一名两义（CEN-R6 vs SOAK-R6） | **部分闭环** | FORENSICS §13-1 已把 §12/§11.5 R6 统一改标 **CEN-R6**（census 系列，fix_r06_mixed.baseline.log:301462，RIP 0xffffffff80703765 WRITE），并给 SOAK-R6 下系列定义 ✓；但 ADDENDUM :52 仍裸称「R6 同族 VA:0x1 @ 0xffffffff808b6ae0」，通篇无 SOAK-R6 系列限定——限定仅存在于 FORENSICS 单方面，ADDENDUM 侧待 fix-tlb2 统一口径落盘 |
+| C2 | census 90/100 轮 vs ~24 轮 | **部分闭环** | FORENSICS §8.8 已标 CEN 系列+日期（04:48-05:04、03:43 构建）并明示「与 ADDENDUM ~24 轮为不同阶段口径并存，待 census 脚本（b2b2f61f9）复核后统一」✓；ADDENDUM §2（:43）仍裸「~24 轮 VA:0x1 主力」无口径互认注记（fix-tlb2 待落盘）。「基线 450-490」出处悬项并入 C5 |
+| C3 | 家族口径（同根因 vs 不同根因同族） | **已闭环** | 三方同向：FORENSICS §8.9/§11.3 已归一「同一 corruption 域（小整数落指针槽），VA:0x1/0x10/0x21 同域不同表现、非独立 bug」（§13-2）；ADDENDUM §7（:122）「panic-A 与 VA:0x10 同一 corruption 域的同族签名，非独立 bug」；COW-RETIRE §1 写者=跨域 stale &mut 野写 |
+| C4 | 写者判罪强度（已判罪 vs 三候选/机制级） | **部分闭环** | FORENSICS §13-2 已统一「机制级定罪（写者类=UAF-after-retirement/跨域 stale &mut 野写），具体写点未点名（probe7/堆打桩待命中）」，与 COW-RETIRE §1「机制上唯一可行的写者类，静态无法点名」一致 ✓；ADDENDUM §0.3 仍「唯一可行写者类=…（候选①）…定罪判别法=堆史打点（probe7 已落地）」——方向一致但未降格为「机制级定罪、写点未点名」，字面仍像已判罪（fix-tlb2 待落盘） |
+| C5 | storm_delta 极性/数值出处（6.5x、450-490） | **部分闭环** | aa0c69f99 在 PARKGEN-REAP 新增 §6 storm_delta 口径统一：canonical 定义=10s 窗口 [PDDROP] 事件行数（进程退场事件率）+ 极性基准（洪水在场=快 42-74；静默=慢 543-634）+ 四方引用对照表 +「6.5x 待定标口径，重标前仅作方向性线索」✓；FORENSICS §13-3 极性错误（「42-74=慢」）已作废 ✓；ADDENDUM §5.1 表数值经 /tmp/soak_fix_results.log（soak A 状态日志）逐轮核对全部一致（R1-R7=74/48/66/612/556/543/617）✓ 量级断言可保留。残留：①「基线 450-490」在 A 日志无任何对应值，出处仍不明（新线索：ADDENDUM :22 作废序列 soak B 有「R2 storm=456」恰落 450-490 区间，疑早期文档混入 soak B 交叉污染读数，待定标）；② 6.5x 定量结论仍挂起（两文已注明） |
+| C6 | PID 183376 vs 183378；R3 起 vs R8 起 | **未闭环** | FORENSICS:285 原样「12 轮 soak，PID 183376，07:03 起…R3 起=修复核」；ADDENDUM :21「PID 183378、R1-R7=基线（R8 起=fix+probe6）」；soak A 状态日志（PID 183378）R1-R10 逐轮佐证 ADDENDUM 口径（R5/R6 panic 在 08:10/08:17=基线段）。d20e21b6d §13 尾注明示 C6 未处理、归各自文档责任人；PID 183376 需 FORENSICS 责任人核实（疑 183378 笔误或 python 父进程 PID） |
+| C7 | T3 90/100 vs 99-100/100 | **已闭环** | 7cd8308a2 在 BGPIDS-UAF-ANALYSIS §1 落三口径互认注记（99-100/100 任务书 / 90/100 patch2 内核 SPEED-COW-REAP-FIX-REPORT.md:64 / 100/100×2 压测残留 guest，条件不同并存不覆盖）+ §9.5 A 臂标注；ADDENDUM :27/:102-103/:111「历史 90/100=patch2 内核 7dda34bf 不同轮次旧测量，100/100（压测残留）/99×2（冷启）均标测量条件」双向互认到位 |
+| C8 | POISON md5 8a2d8fba 失效 | **已闭环** | FORENSICS §1 就地注记 + §13-5：声明 md5 实为 943f049955d20e45b237342667502ccb（git 史仅 179db0740 一版），8a2d8fba 无对应物，POISON-FORK200-PANIC-FULL.txt 已消失，md5 按快照语义理解。轻度残留：FULL.txt「去向」最终归属（谁清理）未记录，仅「已消失」——按证据保全口径可接受 |
+| C9 | ADDENDUM 体积声明（47MB/轮、1.8MB .sig） | **未闭环** | 20:27 快照 ADDENDUM :21 仍「47MB/轮」、:23 仍「fix_r05_fork200.log.sig 1.8MB 全寄存器 TrapFrame」；实测 fix_r05_fork200.log=13.5MB、fix_r06_mixed.log=11.2MB、fix_r0*.sig=146B、fix2_r05_fork200.log=30.8MB——无一为 47MB、.sig 146B≠1.8MB。:23 新增「fix_r05/fix_r06 已被 phase-2 归档改名 fix2_* 保护」与现状矛盾（fix_r05/fix_r06 仍在原名；fix2_* 是 phase-2 自己的轮档，fix2_r0*.sig 多为 0 字节）。需更正数字或注明测量口径（如「47MB=串口原始流」） |
+| C10 | bgpids UAF 表述残留 | **已闭环** | ADDENDUM §5.4（:107-111）现为「确定性用户态 NULL 解引用（bgpids 表未分配即使用）」+「历史纠偏：旧 bgpids 竞争假设…作废」；与 BGPIDS-UAF-ANALYSIS §1 定罪口径一致，无残留冲突 |
+| C11 | REPRO-RESULTS.md 失效引用 | **已闭环** | 7cd8308a2 把 BGPIDS §1 改标「REPRO-RESULTS.md 并不存在」，溯源改指 ADDENDUM §5.3-§5.4 + SPEED-COW-REAP-FIX-REPORT.md §3.1，crash-register dump 标 transcribed；§10 历史引用行同步调整 |
+| C12 | patch hunk 20 vs 18 | **已闭环** | aa0c69f99 把 PARKGEN-FIX-DRAFT.md 改「7 文件 18 hunk（以 patch 文件内 @@ 行实测计数为准）」，与 PARKGEN-REAP §4、patch 实测一致 |
+| C13 | 快照 md5/行号未标快照语义 | **部分闭环** | 已标：PARKGEN-REAP 头部「bin md5 353007461f21（快照标签，随构建漂移：当前 bin=2108ce4781e7）」✓；FORENSICS §1 C8 md5 快照注记 ✓；COW-RETIRE §0「行号快照 708 行 md5 f30b0fab、引用以函数名为主」✓；ADDENDUM :51 引「审计 §0 行号快照」✓。残留（轻度）：WAKESTATE §2.5 三处「bin md5 353007461f21」仍裸 md5、无「随构建漂移」注 |
+
+**小计：已闭环 6（C3/C7/C8/C10/C11/C12）、部分闭环 5（C1/C2/C4/C5/C13）、未闭环 2（C6/C9）。**
+
+### 8.2 行号漂移 6 处 + 失效引用 2 处的注记状态
+
+（沿用 §3 表编号；§0 口径「4 准确、6 漂移、2 失效」映射：漂移=#3/#5/#7/#8/#9/#10，失效=#4/#12）
+
+| # | 位置 | 状态 | 证据 |
+|---|---|---|---|
+| #3 | cow.rs:1151→1180（prepare_cow_fault_inner） | **未标注** | FORENSICS :105/:137/:185、ADDENDUM :38 仍引旧值 1151，无快照/漂移注 |
+| #4 | objects.rs:99-103（provider `Option<&T>`，补丁①前签名，现已失效） | **未标注** | FORENSICS :157 仍引 99-103 且未注「修复前」；现状 provider @ :105-106 `Option<Arc<T>>`（:106 `_anchor.clone()?.downcast`）与 §9 补丁①说明自洽，读者可对上，但缺显式标注 |
+| #5 | objects.rs 四构造点 121/143/174/198 | **未标注，且本次复核发现口径本身混锚** | 实测（只读）：ctor 开行 `Arc::new(FrameAllocation {` @ :121/:143/:171/:195；_anchor 字段初始化行 @ :125/:147/:178/:202。文档 121/143 精确 ✓，174/198 与两种锚点均不符（−3 / −4）。注意 FORENSICS:140 fix-tlb2 勘误内嵌的「121/143/174/198」属新引入的同一漂移 |
+| #7 | page_index.rs retire 84-91→85-93 等 | **已标注（快照语义）** | COW-RETIRE §0「行号快照 708 行 md5 f30b0fab、引用时以函数名为主」覆盖；且工作树 page_index.rs 已 +91/−4 WIP（fix-tlb2 probe），快照注记正当 |
+| #8 | page_index.rs remove_node 516-545→579 | **已标注（快照语义）** | 同上，靠 §0 快照约定覆盖 |
+| #9 | BGPIDS jobs.c 786-787→784-786、5412→5413 | **已就地更正** | 7cd8308a2：clamp-block 引用改 784-786/785、set_maxchild 检查行→5413（优于只标注） |
+| #10 | wait_queue.rs:328-332→324-326 | **未标注** | PARKGEN-REAP §2.4 三处（:109/:132/:153）仍引 328-332；现 `WaitWakeDelivery::Unavailable =>` @ :120/:324。建议照 PARKGEN §6 头注样式补一行「行号快照」 |
+| #12 | BGPIDS-FIX-BASH.patch 头注 786/5412 | **已就地更正** | 7cd8308a2 改 785/5413（hunk 内容 byte-exact 不变） |
+
+另：文档级失效引用 2 处（REPRO-RESULTS.md、POISON md5/FULL.txt）注记状态见 C11/C8，均已注记 ✓。
+
+### 8.3 补丁交叉（d 项）复核结论
+
+- PARKGEN-FIX-DRAFT.patch（7 文件 18 hunk）与 BGPIDS-FIX-*.patch（bgpids.c、bash.c 等）文件集**互斥** ✓（计数已由 C12 统一为 18）。
+- 与 fix-tlb2 page_index.rs WIP（工作树 +91/−4 probe6+7）**零冲突** ✓：BGPIDS-FIX-BASH.patch 本次仅头注行号变更、hunk 内容 byte-exact；BGPIDS jobs.c hunk、PARKGEN task/mod.rs hunk 与 page_index.rs 无重叠。
+- 另 a5136d85a（RUNBOOK-IMPLEMENTATION）不属本审查范围，未核。
+
+### 8.4 ADDENDUM 移动靶核对（e 项，20:27 快照）
+
+- **T3 定性** ✓ 干净切分：§5.4「确定性用户态 NULL 解引用（bgpids 表未分配即使用），零内核参与」，因果链（RLIMIT_NPROC=0→musl sysconf(_SC_CHILD_MAX)=0→bgp_resize 0<0 恒假→storage=NULL→pshash_delindex 读 NULL+8）完整，与 BGPIDS 定罪一致；与内核 corruption 家族（C3）无越界混同。
+- **历史 90/100 标注** ✓ 双文互认（:27/:111 + BGPIDS §1 三口径注记）。
+- **家族结论权重** ✓ 与归一口径一致（:122「同一 corruption 域、非独立 bug」）。
+- **待 fix-tlb2 落盘**（统一口径修正已发其执行，本表为其落盘前快照）：R6 系列限定（:52，C1）、~24 轮口径互认（:43，C2）、§0.3 判罪措辞降格「机制级定罪、写点未点名」（C4）、体积数字（:21/:23，C9）。
+- **新增佐证**：:21-23「soak A 权威 / soak B（08:17:49 误启第二实例，并发抢串口 4444）作废」声明与 /tmp/soak_fix_results.log 逐轮对上 ✓（soak B 读数「R2 storm=456」为 C5 悬项 450-490 的候选出处，见 C5）；但「fix_r05/fix_r06 已被 phase-2 归档改名 fix2_*」与文件现状矛盾（并入 C9）。
+
+### 8.5 本轮残留建议（只记录不代改）
+
+1. **C6**（FORENSICS:285）：PID 183376→核实 183378；「R3 起=修复核」→按 soak A 口径改「R1-R7=基线、R8 起=fix+probe6」（或注明另一实验序列的出处）。
+2. **C9**（ADDENDUM :21/:23）：47MB/轮、1.8MB .sig 对表更正或注明测量口径；「改名 fix2_* 保护」叙述按实测改写（fix_r05/fix_r06 仍在原名；fix2_* 为 phase-2 轮档）。
+3. **C1/C2/C4 ADDENDUM 侧**：等 fix-tlb2 统一口径落盘后复核三处措辞（:52 SOAK-R6 限定、:43 口径互认、§0.3 降格表述）。
+4. **行号注记**：#3（cow.rs:1151）、#4（objects.rs:99-103 加「修复前」）、#5（四构造点改按 _anchor 锚点统一并注明锚点）、#10（wait_queue 328-332 加「行号快照」）。
+5. **C5 悬项**：「基线 450-490」按 soak B 交叉污染线索定标（或删）；6.5x 重算后回填。
+6. **C13 轻度**：WAKESTATE §2.5 三处 bin md5 补「随构建漂移」注（照 PARKGEN 头注样式）。
