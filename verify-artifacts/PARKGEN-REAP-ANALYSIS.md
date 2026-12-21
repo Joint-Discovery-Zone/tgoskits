@@ -161,6 +161,8 @@ sync/wait_queue.rs:328-332〔行号快照，随 WIP 漂移：现 324-328，reque
 
 **定义（canonical）**：`storm_delta` = **10 秒窗口内 guest 内核串口日志中的 `[PDDROP]` 事件行数**（测量：`grep -c PDDROP`）。`[PDDROP]` 为 `ProcessData::drop` 进程退场事件插桩（task/mod.rs:337 附近，procdata+nsproxy 引用+strong 计数释放），故 storm_delta 度量**进程退场事件率**：数值高=该 10s 窗口进程活动强，数值低=低活动。引用 storm_delta 必须连同测量序列（构建、轮次、负载）一并给出，禁止跨文档裸引数字。
 
+> 出处定标（2026-12-21 audit-erratum）：「基线 450-490」= fix-前基线 soak 实测区间（/tmp/soak_fix_results.baseline.log R1–R13，03:45–06:07，storm_delta 444–491，R2=456），**非 soak B 污染读数**；与 543-634（soak A 静默段）/42-74（soak A 洪水段）分属不同序列，跨序列对比禁作判据。
+
 **极性基准（以 §0 为准）**：串口洪水在场=快（storm_delta 42-74）；洪水消失/静默=慢（543-634，甚至超基线 450-490）。「相关性翻转」的规范表述即：**慢与低活动/无人收割模式同现，而非被事件洪水拖累**（机制见 §0/§3）。
 
 **各文档引用对照表**：

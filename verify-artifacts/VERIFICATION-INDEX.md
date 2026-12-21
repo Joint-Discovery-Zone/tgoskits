@@ -127,7 +127,7 @@
 | # | 悬项 | 现状 | 待谁 | 待什么条件 | 出处 |
 |---|---|---|---|---|---|
 | 1 | 6.5x 重算 | 定量结论挂起，§6 只统一口径不重算 | 风暴定标方（fix-tlb2/收尾补测） | 同口径 storm_delta 重测实验落定标 | PARKGEN-REAP-ANALYSIS.md §6；CONSISTENCY-REVIEW C5 |
-| 2 | 450-490 出处定标 | 旧引数字疑 soak B R2 storm=456 交叉污染混入 | fix-tlb2（soak B 属主） | soak B 原始日志比对定标 | CONSISTENCY-REVIEW C5 |
+| 2 | 450-490 出处定标 | **已销账（2026-12-21 audit-erratum）**：= fix-前基线 soak 实测区间（/tmp/soak_fix_results.baseline.log R1–R13，03:45:34–06:07:37，storm_delta 444–491，R2=456）；非 soak B 污染（456 系基线 R2 @03:56:54，早于 soak B 起点 08:17:49 逾 4 小时） | —（销账） | 已完成：定标为 fix-前基线序列 R1–R13；跨序列对比禁作判据维持 | CONSISTENCY-REVIEW §8.6.5① |
 | 3 | POISON-FORK200-PANIC-FULL.txt 去向 | 文件 19:51 已不可读，「谁清理」未记录（md5 已更正） | fix-tlb2 | 确认清理路径并补记一句 | CONSISTENCY-REVIEW C8/R8 |
 | 4 | soak phase-2 收尾 | 32 轮跑满中（R1-R32），判定表未出 | fix-tlb2 | 轮跑满 + SOAK-STATS-TEMPLATE 填数 + ADDENDUM §5.2 回填 + 三分支判定出口 | NSPROXY-FIXTLB2-ADDENDUM.md §5.5；SOAK-STATS-TEMPLATE.md §4 |
 | 5 | C1 残留裸 R6 2 处 | ADDENDUM :14/:133 未补前缀 | fix-tlb2 | 补 SOAK-/fix2- 前缀 | CONSISTENCY-REVIEW C1 终判 |
@@ -135,5 +135,5 @@
 | 7 | RUNBOOK 实施 | 手册+夹具就绪，待判定点 | 发布线（执行方） | 判定分支 A（双零 10/10×2 载荷）成立 | RUNBOOK-IMPLEMENTATION.md |
 | 8 | fork200 显式 RESULT 行 | run_one fork200 分支无 RESULT 行 | fix-tlb2 | soak 判定后补跑回填（不进统计口径） | NSPROXY-FIXTLB2-ADDENDUM.md §5.3 |
 | 9 | futex_stress FSCOMP_FAIL 未重推 | 未重跑（非补丁相关，零 CPU 约束） | 收尾阶段 | 判定后回归预算释放 | RUNBOOK-IMPLEMENTATION.md §1.1 注 |
-| 10 | fix2_r05_fork200.log.sig 0B 空档 | 如实记录的归档完整性缺口 | 收尾阶段 | 补签或正式标注作废 | RUNBOOK-IMPLEMENTATION.md（勘误记录） |
+| 10 | fix2_r05_fork200.log.sig 0B 空档 | **已销账（2026-12-21 audit-erratum）**：0B 原因=该轮 clean 零签名（soak.py/soak_fix.py:79 同一口径 grep 零匹配；fix2 R5 11:39:06–11:55:05 timeout 完跑、panic=False、ARCHIVE 正常）；0B/146B 二值与 24 档各轮 panic 标志一一对应 | —（销账） | 不可补亦无需补（无签名可摘，补签=伪造）；语义澄清销账、不标作废 | CONSISTENCY-REVIEW §8.6.5② |
 | 11 | audit-erratum.md 落盘去向 | **已处置（2026-12-21 audit-erratum）**：无独立 erratum 文件，勘误就地落档；「audit-erratum」系勘误人署名、非文件指针，7 处署名消歧/指向已改（FORENSICS:291/302/326、WAKESTATE:5/132、PARKGEN-REAP:158-160） | —（销账） | 已完成：不建独立文件，理由与落点见 CONSISTENCY-REVIEW §8.6.4 | CONSISTENCY-REVIEW.md §8.6.4 |
