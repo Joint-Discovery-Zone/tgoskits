@@ -285,3 +285,13 @@ pub(crate) fn provider<T: Any + Send + Sync>(&self) -> Option<&T> {
 R3（静默 skip 后）洪水仍续且 page= 为真堆指针（0xffff8000…）触发点 slot<0x10000——链探针 `*( *(self+0x10)+0x20 )` 对 File/Shared 变体同样 OOB 误读（CachedPageBacking 仅 8-16B，+0x20 越界读垃圾值）。**定案：[PUBCH] 编码的是 R6 崩溃时寄存器链、不是运行时不变量，整体方法论错误**。处置：mod.rs:1437 `let skip = true;`（注释指向本节）；k/slot 读保留（guarded，无害）。教训：崩溃现场寄存器链只能当取证线索，不能当通用不变量移植进探针。
 - 工程坑：`-D warnings` 下 skip 改常量后 `discr` 未用即编译失败（unused variable），改 `_discr`。教训：探针静默化时同步清点变量使用。
 - 现役探针（唯一有效）：[NSNEW BAD]/[NSDROPX BAD]（NsProxy slot 扫描）；[NSDROP BAD] 已静默。
+
+## 12. R6 崩溃链模型勘误（2026-12-21）
+
+> 勘误人：audit-erratum。证据基线：R6 崩溃记录 `verify-artifacts/fix_r06_mixed.baseline.log`（`Unhandled #PF @ 0xffffffff80703765, fault_vaddr=VA:0x1, error_code=0x2 (WRITE)`，TrapFrame r12=0xffff8000722c7300、r15=0xffff8000722c7390=r12+0x90；BT 标签为旧符号表产物、同 §11.1 勘误不可信）+ DWARF 现值（bin md5 353007461f21）。
+
+1. **R6 签名 `finish_page_publication+0x185` 崩溃链 `*( *(self+0x10)+0x20 )` 修正**：该链**仅在非 Cow 变体（Linear/Shared/File）下成立**；Cow 变体下 +0x10 落 CowBackend.page_size@8 = 0x1000，是**合法整数字段**、不是指针（[PUBCH] 探针 k10=0x1000 实测吻合；若 r12=MappingOperation，R6 应崩 VA:0x1020 而非 VA:0x1）。崩溃时 r12 很可能不是 MappingOperation 而是内联 callee 上下文（`finish_page_publication` 已内联，nm 无独立符号）。重建精确链需 R6 时代 objcopy 前 ELF，已被构建覆盖（`/tmp/build_syms` 已空）→ **降级 moot**；结构布局以 DWARF 现值（bin md5 353007461f21）为准，代码变更不影响布局。
+
+2. **[PUBCH] 探针方法论教训**：崩溃寄存器链只能当取证线索，**不能当运行时不变量移植进探针**。R3 实样 page= 真堆指针（0xffff8000…）触发 slot<0x10000 误报；CachedPageBacking 仅 8-16B，+0x20 为 OOB 读垃圾。探针已禁用（mod.rs:1437 `skip=true`）。
+
+3. **DWARF 判别式教训**：niche 编码枚举的默认变体（Cow=DEFAULT 无 `DW_AT_discr_value`）判别**必须查 discr_value 是否存在**，不能假设连续编码。
