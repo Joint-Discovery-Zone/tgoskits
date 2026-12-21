@@ -45,7 +45,9 @@ if flipped { return PreparedPteOwner::updated(...); }
 
 **现象**：fork200 200×200 压力（200 轮 × 200 子进程 fork/exit/wait）中一次性内核 panic。
 **签名**：`ARCEOS_PANIC_EMERGENCY`，`panicked at components/axcpu/src/arch/x86_64/trap.rs:107:5: Unhandled #PF @ 0xffffffff80765661, fault_vaddr=VA:0x1, error_code=0x2 (PageFaultFlags(WRITE))`。
-**现场**：rbx=0xffff80006ab2aec0（NsProxy 对象），rip=0xffffffff80765661 = `NsProxy::drop_slow+0x50`（`mov 0x18(%rbx),%rax` 之后解引用 Arc=0x1 弱计数路径），rax=0x1、rcx=0x80000001（TrapFrame 全量在 /workspace/tgoskits/verify-artifacts/POISON-FORK200-PANIC.txt）。帧号：物理帧 0x6ab2aec0 所在线性映射段（nsproxy 结构体被 free 后字段被清零/撕裂：Arc=0x1 却在 drop_slow 解引用 +0x18 读到 NULL → 写 VA:0x1）。
+**现场**：rbx=0xffff80006ab2aec0（NsProxy 对象），rip=0xffffffff80765661 = `NsProxy::drop_slow+0x50`（`mov 0x18(%rbx),%rax` 之后解引用 Arc=0x1 弱计数路径），rax=0x1、rcx=0x80000001（TrapFrame 全量在 /workspace/tgoskits/verify-artifacts/POISON-FORK200-PANIC.txt）。
+
+> **勘误（2026-12-21 audit-erratum 查证）**：上句「TrapFrame 全量在 POISON-FORK200-PANIC.txt」指向有误——该文件实为 VA:0x10 pseudofs 场景、零 NsProxy 痕迹。全量 TrapFrame 原件已灭失（runA 会话串口被后续会话覆盖，serial_bridge 只保一份 .old；2026-12-21 抢救转存的 serial_out.poison-1/old 两档亦无存），以本报告 :47-48 转录现场+SPEED-NSPROXY-PANIC.md §1 表①为准。帧号：物理帧 0x6ab2aec0 所在线性映射段（nsproxy 结构体被 free 后字段被清零/撕裂：Arc=0x1 却在 drop_slow 解引用 +0x18 读到 NULL → 写 VA:0x1）。
 **两轮复现记录**：
 - runA-panic 轮（哨兵内核 77ef62a4，fork200 200×200）：t≈636s panic 复现，另有一例同族 panic（rip=0xffffffff806ee0b4，addr2line=apply_prepared_page_fault 闭包/with_current_page_backing，内核对象 +0x28 指针被清零）。
 - patch2-1 轮（7dda34bf，fork200 200×200 全程）：**未复现**（round=50/100/150/200 ok，RUNA_F200_RC=0）。
