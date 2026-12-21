@@ -59,7 +59,7 @@
 ### C6【中】12 轮 soak 的身份与轮次-成分映射冲突
 - NSPROXY-PANIC-FORENSICS.md §11.5：「探针轮早期数据（12 轮 soak，**PID 183376**，07:03 起）…R1 fork200 timeout 无 panic、R2 mixed 在跑（洪水核）、**R3 起=修复核**」。
 - NSPROXY-FIXTLB2-ADDENDUM.md §1.1/§5.1：「phase-1 soak A：07:03:24 启动，**PID 183378**」；表中 **R1-R7=基线（fix 前，2/7 HIT）、R8 起=fix+probe6**。
-- 冲突点：PID（183376 vs 183378）、修复核起点（R3 vs R8）、R2 成分（「洪水核」vs「基线」）。若 R3 起就是修复核，「fix 前基线 2/7 HIT（R5/R6）」不成立——R5/R6 会落在修复核上，与「fix 后 5/5 双零」的疗效叙事直接矛盾。
+- 冲突点：PID（183376 vs 183378）、修复核起点（R3 vs R8）、R2 成分（「洪水核」vs「基线」）。若 R3 起就是修复核，「CEN 系列（fix 前基线核） 2/7 HIT（R5/R6）」不成立——R5/R6 会落在修复核上，与「fix 后 5/5 双零」的疗效叙事直接矛盾。
 - 旁证：FORENSICS §11.5 描述的 fix_r01/r03/r06 现场实为 *.baseline.* 系列（04:48-05:04，03:43 构建），与「07:03 起」不符——疑「07:03」误写或系列混淆。
 
 ### C7【中】T3 历史基线双口径：90/100 vs 99-100/100
@@ -154,6 +154,7 @@
 ---
 
 ## 6. 建议修订项汇总（只列不代改）
+（本表 R 序=建议修订项编号，非 soak 轮号；轮号引用见 §8.6 系列前缀体系。）
 
 | # | 位置 | 建议 |
 |---|---|---|
@@ -256,7 +257,7 @@
 
 **① SOAK-R6/CEN-R6 系列前缀覆盖（grep 裸「R6」全仓扫描）**：崩溃-ID 用途处已全覆盖系列前缀 ✓——FORENSICS §12/§13-C1（CEN-R6）、ADDENDUM :10「SOAK-R5/R6 双 HIT 反汇编定案」/:53「3. **SOAK-R6 同族**」（b8b833a35）、PARKGEN-REAP §6、fix2-R6 自带系列名。残留裸 R6 **4 处如实标**（均在非我可动文件）：ADDENDUM :14「R6 残余单」（语义疑=fix2-R6 残余单，建议补前缀）、ADDENDUM :133「R5/R6 定案的 Node left/right 槽 corruption」（=SOAK-R5/R6，建议改 SOAK-R5/R6）、RUNBOOK-IMPLEMENTATION.md :242/:271「R5/R6 47MB 现场」（=fix_r05/fix_r06 轮档对；且 echo 已废 47MB 数字，与 C9 同类残留）。轮次对引用（ADDENDUM :92「R5/R6，33% 轮级命中」、FORENSICS :285/:324「R5/R6 panic 08:10/08:17」）与 C1 消歧记录自身（REVIEW §1、FORENSICS :300/:314/§13-C1）属轮次/历史语义，保留正当。
 
-**② storm_delta 极性**：全仓一致 ✓（洪水在场=快 42-74；静默=慢 543-634）。PARKGEN-REAP §6 极性基准表（含四文参照表）为主锚；RUNBOOK:249「极性基准：洪水在场=快（42-74）；静默=慢（543-634」同向；FORENSICS :287 旧「42-74=慢」已被 :289 ⚠️极性勘误就地作废（双向注记到位）；ADDENDUM :28 仅引 543-634 作量级对照、无极性主张，不冲突。残留如实标：「基线 450-490」已定标销账（§8.6.5①：fix-前基线 soak 实测 444–491，非 soak B 污染）；6.5x 定量重算 1 悬项仍挂起（VERIFICATION-INDEX #1）（FORENSICS/PARKGEN 两文均已标挂起），不影响极性口径一致性。
+**② storm_delta 极性**：全仓一致 ✓（洪水在场=快 42-74；静默=慢 543-634）。PARKGEN-REAP §6 极性基准表（含四文参照表）为主锚；RUNBOOK:249「极性基准：洪水在场=快（42-74）；静默=慢（543-634」同向；FORENSICS :287 旧「42-74=慢」已被 :289 ⚠️极性勘误就地作废（双向注记到位）；ADDENDUM :28 仅引 543-634 作量级对照、无极性主张，不冲突。残留如实标：「基线 450-490」已定标销账（§8.6.5①：CEN 系列（旧 census ~13 轮，03:43 构建）实测 444–491，非 soak B 污染）；6.5x 定量重算 1 悬项仍挂起（VERIFICATION-INDEX #1）（FORENSICS/PARKGEN 两文均已标挂起），不影响极性口径一致性。
 
 **③ PID 183378 口径**：零残留 183376 于活口径 ✓。全仓 183376 仅存 5 处历史引用，均带上下文标注、保留正当：FORENSICS :285（⚠️C6 勘误括号引原文）、:324（§13-6 勘误记录）、REVIEW :60/:62/:165/:198/:242（本审查矛盾记录）。
 
@@ -305,6 +306,6 @@
 
 ### 8.6.5 悬项销账：450-490 出处定标 + fix2_r05.log.sig 0B 语义澄清（2026-12-21，只读比对销账）
 
-**① 「基线 450-490」出处定标（VERIFICATION-INDEX 悬项 #2 销账）**：**= fix-前基线 soak 的实测区间，非 soak B 污染读数**。序列与轮次：`/tmp/soak_fix_results.baseline.log` R1–R13（03:45:34–06:07:37，即 fix_r\*.baseline.log 对应的 fix 前基线档），storm_delta 实测 444/456/476/475/457/465/455/450/486/477/488/491/489（≈444–491，「450-490」为其区间概括）。原「疑 soak B R2 storm=456 交叉污染混入」假说**不成立**：456 系基线 R2 @ 03:56:54 读数，早于 soak B 起点（08:17:49 误启第二实例）逾 4 小时，且 soak B 无独立结果文件（数据混写 soak A 日志，见 ADDENDUM :21-22）。引用纪律不变：450-490（fix-前基线）、543-634（soak A 静默段）、42-74（soak A 洪水段）分属不同序列/工作态，**跨序列对比禁作判据**（VERIFICATION-INDEX §3 口径维持）；「6.5x 减速谜」= 旧极性（「低值=慢」）+ 跨序列对比的双重伪对比，随 C5 极性勘误作废，定量重算仍挂 VERIFICATION-INDEX #1。
+**① 「基线 450-490」出处定标（VERIFICATION-INDEX 悬项 #2 销账）**：**= CEN 系列（旧 census ~13 轮，03:43 构建） 的实测区间，非 soak B 污染读数**。序列与轮次：`/tmp/soak_fix_results.baseline.log` CEN-R1..R13（03:45:34–06:07:37，即 fix_r\*.baseline.log 对应的 CEN 档（旧 census 系列）），storm_delta 实测 444/456/476/475/457/465/455/450/486/477/488/491/489（≈444–491，「450-490」为其区间概括）。原「疑 soak B R2 storm=456 交叉污染混入」假说**不成立**：456 系 CEN-R2 @ 03:56:54 读数，早于 soak B 起点（08:17:49 误启第二实例）逾 4 小时，且 soak B 无独立结果文件（数据混写 soak A 日志，见 ADDENDUM :21-22）。引用纪律不变：450-490（CEN 系列）、543-634（soak A 静默段）、42-74（soak A 洪水段）分属不同序列/工作态，**跨序列对比禁作判据**（VERIFICATION-INDEX §3 口径维持）；「6.5x 减速谜」= 旧极性（「低值=慢」）+ 跨序列对比的双重伪对比，随 C5 极性勘误作废，定量重算仍挂 VERIFICATION-INDEX #1。
 
-**② fix2_r05_fork200.log.sig 0B 语义澄清（VERIFICATION-INDEX 悬项 #10 销账）**：**0B = 该轮 clean、签名 grep 零匹配产物，非写入失败/流程漏步/中断**。机制：.sig 由 soak.py / soak_fix.py:79 同一口径生成（`grep -i 'ASV] BRANCH|panic|drop_slow|RuntimeFailure|InvalidHandle|Multiple Errors|NSDROP|reason' %s > %s.sig`），0B=零匹配、146B=HIT 轮签名摘录；全 24 档 fix_r\*/fix2_r\*.log.sig 与各轮 panic 标志**一一对应**：fix_r05/r06（phase-1 R5/R6 panic=True）+ fix2_r06/r10/r11（phase-2 R6/R10/R11 HIT panic=True）= 146B，其余 19 档 panic=False = 0B。fix2_r05 直接证据：11:39:06 start → 11:55:05 `timeout asv={} panic=False` → ARCHIVE 正常落盘（/tmp/soak_fix_results.log:68-70）。**不可补亦无需补**：该轮无签名可摘，补签=伪造；不标作废，以语义澄清销账。（fix_r\*.baseline.log.sig 为同 grep 在基线日志上的产物，基线日志匹配行众、量纲 MB 级，不在本判定。）
+**② fix2_r05_fork200.log.sig 0B 语义澄清（VERIFICATION-INDEX 悬项 #10 销账）**：**0B = 该轮 clean、签名 grep 零匹配产物，非写入失败/流程漏步/中断**。机制：.sig 由 soak.py / soak_fix.py:79 同一口径生成（`grep -i 'ASV] BRANCH|panic|drop_slow|RuntimeFailure|InvalidHandle|Multiple Errors|NSDROP|reason' %s > %s.sig`），0B=零匹配、146B=HIT 轮签名摘录；全 24 档 fix_r\*/fix2_r\*.log.sig 与各轮 panic 标志**一一对应**：fix_r05/r06（fix-R5/R6（=SOAK-R5/R6） panic=True）+ fix2_r06/r10/r11（fix2-R6/R10/R11 HIT panic=True）= 146B，其余 19 档 panic=False = 0B。fix2_r05 直接证据：11:39:06 start → 11:55:05 `timeout asv={} panic=False` → ARCHIVE 正常落盘（/tmp/soak_fix_results.log:68-70）。**不可补亦无需补**：该轮无签名可摘，补签=伪造；不标作废，以语义澄清销账。（fix_r\*.baseline.log.sig 为同 grep 在基线日志上的产物，基线日志匹配行众、量纲 MB 级，不在本判定。）
