@@ -266,6 +266,21 @@ run_t3() {  # $1 = arm label, $2 = 被测命令行
 
 **回滚**：各臂环境切换后恢复「全补丁」形态（阶段 3 bash + 阶段 2 内核），臂间切换必须 ESP 同步 + md5 复核，防串臂。
 
+### 6.1 夹具核验注记（t3_arm.sh，实测核验）
+
+**结论**：① 本节 `run_t3()` 代码块与 BGPIDS-UAF-ANALYSIS.md §9.5 原文 diff 逐字一致；② 核验前 /tmp、verify-artifacts/ 均无独立可执行夹具（仅 §9.5 代码块收录），3 轮编排与 D 臂断言仅存于表格文字 → 已补 **`verify-artifacts/t3_arm.sh`**（`bash -n` 校验通过，未执行——零 CPU 纪律）。
+
+**t3_arm.sh 要点**（用法 `bash t3_arm.sh <A|B|Bp|B'|C|D> [rounds]`，rounds 默认 3）：
+- `run_t3` 逐字收录 §9.5；每臂循环 rounds 轮，label 带 `_rN` 后缀；
+- B' 接受 `Bp`/`B2`/`B'` 别名，实现为外层 `export CHILD_MAX=32768` + 被测行 `true & wait`（环境导入形态）；
+- D 臂前置反向断言 `assert_nproc_8192`：`bash -c 'ulimit -u'` ≠ 8192 即 FAIL 中止（链条第 1 环不成立，结果不可采信）；
+- 环境切换（换内核/换 bash/`/bin/bash.orig` 还原）是宿主动作，脚本不代劳，执行者按上表准备环境后跑对应臂。
+
+**逐臂一致性核对（夹具 cmdline/预期 vs §9.5）**：A=`true & wait`≈99-100/100 崩 ✓；B=`CHILD_MAX=32768; true & wait`（脚本内赋值→sv_childmax）0/100 ✓；B'=export 外层+`true & wait` 0/100（仍崩=已知差异）✓；C=补丁 bash+`true & wait` 0/100 ✓；D=RLIMIT 内核+原 bash 0/100+ulimit -u=8192 断言 ✓。
+
+**异常分支 ↔ 断言点对应**：B≠0 而 C=0 → workaround 路径问题（预期内）；C≠0 → 第二崩溃路径回查 §2 反汇编；D≠0 → RLIMIT_NPROC 非唯一触发源回查 §3 条件 3——三条分支均以各臂 `SIGSEGV` 计数列为判据，与夹具输出一一对应；D 臂另有 ulimit -u 断言前置门槛。回查指引已内嵌 t3_arm.sh 头注释。
+
+
 ---
 
 ## 7. 阶段 5 — 回归套件全量 + soak 补样
