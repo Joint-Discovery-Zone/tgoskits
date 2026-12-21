@@ -38,11 +38,12 @@ StarryOS Rlimits::default() 未初始化 RLIMIT_NPROC → getrlimit(RLIMIT_NPROC
 
 ---
 
-## 1. 崩溃现场（历史证据，转述自 REPRO-RESULTS.md / SPEED-SIGSEGV-LOOP.md，产物由 remote worker 持有）
+## 1. 崩溃现场（历史证据；原始记录未落档——早期引用的 REPRO-RESULTS.md **并不存在**，寄存器/T 变体数字系任务书/历史转录；崩溃签名与 T3 判别可实测溯源至 NSPROXY-FIXTLB2-ADDENDUM.md §5.3-§5.4）
 
 - 6 例崩溃寄存器一致：`RIP=0x41499d`（guest 无 PIE；等价文件偏移 **0x3a87d**，已用 `bash version 5.3.3(1)` 字符串锚定映射），`RAX=RDI=RSI=RDX=0`，fault VA=0x8，READ|USER。
 - rsi=0 恰是 `pshash_delindex` 的 `ps`（= `bgpids.storage + psi`，由入口 `mov rsi,[bgpids+0]` 装载）。
 - 崩溃全部发生在 parent pid 239（DSH bash 工具）逐个拉起含 `wait` 的 job 的场景；T3 = bash 后台作业循环（`&`+`wait`）×100，fail 99-100/100；T3 冷启对照 99/100（稳定复现、非环境残留）。
+- **T3 双口径互认注记**：另有两组历史测量并存——T3 fail=90/100（源=SPEED-COW-REAP-FIX-REPORT.md §3.1 约 :64，patch2 内核，`bash -c 'true & wait'`×100）与 fail=100/100×2 批（NSPROXY-FIXTLB2-ADDENDUM.md §5.3，压测残留 guest 批次）。三组测量条件不同（内核版本/批次/负载不同），**并存注明、不互相覆盖**；每组都是绝大多数必崩，不影响确定性定罪。
 - 宿主 Linux recheck OK（同款 musl bash）：Linux 上 `getrlimit(RLIMIT_NPROC).rlim_cur > 0`（或 `RLIM_INFINITY`→musl 返回 -1→bash 钳到 MAX_CHILD_MAX=32768），链条在第 2 环断开，故不崩 ✓。
 - 内核堆腐蚀修复后复测仍崩（历史结论）：与本链自洽——本链不依赖任何内核内存正确性。
 
@@ -55,7 +56,7 @@ StarryOS Rlimits::default() 未初始化 RLIMIT_NPROC → getrlimit(RLIMIT_NPROC
 | 0x3a86c–0x3a8cc | `mov rsi,[bgpids+0]`（storage）→ `test` 守卫缺失 → `3a878: mov 0x8(%rsi),%rax; cmp $0xffffffff,%eax` | `pshash_delindex`（jobs.c:871-891）：`ps = &bgpids.storage[psi]; if (ps->pid == NO_PID)`。**0x3a87d 即崩溃 RIP**，读 `psi*24+8`（pid 字段） |
 | 0x3ac2f | `mov bgpids+8,%edi; call pshash_delindex; mov bgpids+8,%eax; lea 1(%rax),%edx; mov %edx,bgpids+8; ret` | `bgp_getindex` 尾部（jobs.c:815-817）：`pshash_delindex(bgpids.head); return bgpids.head++;`（bgp_resize 以 inline 形式在 0x3ab59–0x3ac29） |
 | 0x3b3ae | `mov bgpids,%rdx; test %rdx,%rdx; je ret`（先查 NULL）后 `call pshash_delindex` | `bgp_delete`（jobs.c:907-942，:922 `pshash_delindex(psi)`）——**该路径有 NULL 防护，可排除** |
-| 0x3ab9a | `test edx,edx; mov $0x8000,%eax; cmovs eax,edx` | bgp_resize（jobs.c:786-787）：`nsize_cur = (ps_index_t)js.c_childmax; if (nsize_cur < 0) nsize_cur = MAX_CHILD_MAX;`——**只钳负值，0 穿透**（cmovs=cmov if sign） |
+| 0x3ab9a | `test edx,edx; mov $0x8000,%eax; cmovs eax,edx` | bgp_resize（jobs.c:784-786）：`nsize_cur = (ps_index_t)js.c_childmax; if (nsize_cur < 0) nsize_cur = MAX_CHILD_MAX;`——**只钳负值，0 穿透**（cmovs=cmov if sign） |
 | 0x3abd0 | `cmp edx,esi; jge 3ac19` | bgp_resize（jobs.c:795）：`if (bgpids.nalloc < nsize_cur && bgpids.nalloc < nsize_max) <allocate>`——`nsize_cur==0 && nalloc==0` 时 `0<0` 恒假 → **不分配** |
 | 结构布局 | `lea (%rax,%rax,2),shl $3`（条目 24B）、bucket_next/prev/pid/status、`bgpids{storage+0, head+8, nalloc+12, npid+16}` | jobs.h:173-190 `struct pidstat{ps_index_t bucket_next; ps_index_t bucket_prev; pid_t pid; bits16_t status;}`、`struct bgpids{struct pidstat *storage; ps_index_t head; ps_index_t nalloc; int npid;}`——pid 位于条目 +8 ✓，`NO_PIDSTAT=(ps_index_t)-1` = 0xffffffff ✓ |
 
@@ -73,7 +74,7 @@ StarryOS Rlimits::default() 未初始化 RLIMIT_NPROC → getrlimit(RLIMIT_NPROC
 
 2. **表为何为空**：`bgp_resize`（jobs.c:767-808）
    - jobs.c:772-779：`nalloc==0` 时清空 hash、`bgpids.head = 0`（storage 保持 NULL）；
-   - jobs.c:786-787：`nsize_cur = (ps_index_t)js.c_childmax; if (nsize_cur < 0) nsize_cur = MAX_CHILD_MAX;` —— **0 不受限流钳制**；
+   - jobs.c:784-786：`nsize_cur = (ps_index_t)js.c_childmax; if (nsize_cur < 0) nsize_cur = MAX_CHILD_MAX;` —— **0 不受限流钳制**；
    - jobs.c:795：`if (bgpids.nalloc < nsize_cur && bgpids.nalloc < nsize_max)` —— `0 < 0` 假，**跳过 xrealloc**；
    - jobs.c:805-806：`else if (bgpids.head >= bgpids.nalloc) bgpids.head = 0;` —— head=0。
    即 **nsize_cur==0 ⇒ storage 永远 NULL**。
@@ -142,9 +143,9 @@ musl 1.2.5 `src/conf/sysconf.c`：
 
 按「改动最小、风险最低、可独立验证」排序：
 
-1. **【首选·bash 补丁级】`bgp_resize` 把 0 视为不限**：jobs.c:787 `if (nsize_cur < 0)` → `if (nsize_cur <= 0)`（等价语义：`_SC_CHILD_MAX` 不可依赖时回退 MAX_CHILD_MAX）。
+1. **【首选·bash 补丁级】`bgp_resize` 把 0 视为不限**：jobs.c:785 `if (nsize_cur < 0)` → `if (nsize_cur <= 0)`（等价语义：`_SC_CHILD_MAX` 不可依赖时回退 MAX_CHILD_MAX）。
    - 风险：低。仅改变 `js.c_childmax==0` 的退化行为（当前该行为 100% 崩溃，无「正确行为」可破坏）；`MAX_CHILD_MAX`(32768) 硬顶不变。
-   - 备选等价点：`set_maxchild`（jobs.c:5412-5414）把 `lmaxchild < 0` 检查扩为 `<= 0`（顺带修 `js.c_childmax==0` 对其它消费方的影响，如 `mark_dead_jobs_as_notified`）——覆盖面更大，仍是一行级。
+   - 备选等价点：`set_maxchild`（块 jobs.c:5412-5414，检查行 5413）把 `lmaxchild < 0` 检查扩为 `<= 0`（顺带修 `js.c_childmax==0` 对其它消费方的影响，如 `mark_dead_jobs_as_notified`）——覆盖面更大，仍是一行级。
    - 向上游建议报 bug-bash：bash 应对 `_SC_CHILD_MAX` ∈ {0, -1} 都走默认值。
 
 2. **【零补丁·立即可用的环境 workaround】** guest 测试环境 `export CHILD_MAX=32768`（bash 变量）：`sv_childmax`（variables.c:6512-6524）→ `set_maxchild(32768)`，走 `else if (nchild > MAX_CHILD_MAX)` 钳制后 `js.c_childmax = 32768` → bgp_resize 正常分配。
@@ -167,8 +168,8 @@ musl 1.2.5 `src/conf/sysconf.c`：
 按 lead 续活要求（模式照 PARKGEN-FIX-DRAFT.patch：**只存 .patch 不应用**——fix-tlb2 soak A/B 判定点前动源码=污染实验）落三条修复路线的具体草案。产物（均在本目录，均为纯 unified diff，`git apply --check` 验证通过但**未应用**、工作树未动）：
 
 - `BGPIDS-FIX-BASH.patch` —— bash `jobs.c` 双 hunk：
-  - **Hunk 1（崩溃点最小修复，jobs.c:786）**：`if (nsize_cur < 0)` → `if (nsize_cur <= 0)`——`js.c_childmax==0` 时不再得到「表容量 0 → 永不分配」，回退 MAX_CHILD_MAX(32768)。
-  - **Hunk 2（根因归一，jobs.c:5412）**：`set_maxchild` 里 `if (lmaxchild < 0 && errno == 0)` → `if (lmaxchild <= 0 && errno == 0)`——把 `getrlimit(RLIMIT_NPROC).rlim_cur==0`（musl `sysconf(_SC_CHILD_MAX)==0`）与 indeterminate(-1) 同等对待。注意该函数在 `getmaxchild()` 前有 `errno = 0;`，故 `errno==0` 判定可靠。
+  - **Hunk 1（崩溃点最小修复，jobs.c:785）**：`if (nsize_cur < 0)` → `if (nsize_cur <= 0)`——`js.c_childmax==0` 时不再得到「表容量 0 → 永不分配」，回退 MAX_CHILD_MAX(32768)。
+  - **Hunk 2（根因归一，jobs.c:5413）**：`set_maxchild` 里 `if (lmaxchild < 0 && errno == 0)` → `if (lmaxchild <= 0 && errno == 0)`——把 `getrlimit(RLIMIT_NPROC).rlim_cur==0`（musl `sysconf(_SC_CHILD_MAX)==0`）与 indeterminate(-1) 同等对待。注意该函数在 `getmaxchild()` 前有 `errno = 0;`，故 `errno==0` 判定可靠。
   - 两 hunk 可独立取舍（Hunk 1 足以止崩；Hunk 2 才修 `js.c_childmax==0` 本身，连带修 jobs.c:858 `bgpids.npid > js.c_childmax` 与 jobs.c:5237 `ndeadproc <= js.c_childmax` 的语义）；建议同取，纵深防御。
   - **行号漂移声明**：目标源 = bash-5.3（GNU）= Alpine bash-5.3.3-r1 内容（guest `/bin/bash` "5.3.3(1) release"）；bash53-001 只改 `jobs.c:3539`（posix `wait -n` 加 `(flags & JWAIT_WAITING) == 0`）、002 只改 `lib/sh/anonfile.c`、003 只改 `subst.c`/`tests/quotearray.right`——**均不触碰 jobs.c:782-790 与 jobs.c:5406-5418 的上下文**，两 hunk 对 bash-5.3 与 bash-5.3+001..003 均零漂移。
 - `BGPIDS-FIX-RLIMIT.patch` —— `os/StarryOS/kernel/src/task/resources.rs`：`Rlimits::default()` 补齐 Linux 语义默认值 + 新增 `AX_NPROC_LIMIT: u64 = 8192` 常量 + 扩展单测断言。**取值出处**（Linux v6.6）：
@@ -198,7 +199,7 @@ run_t3() {  # $1 = arm label, $2 = 被测命令行
 
 | 臂 | 环境准备 | 被测命令行（$2） | 预期 |
 |---|---|---|---|
-| A 基线对照 | guest 原 `/bin/bash` | `true & wait` | **≈99-100/100 崩** |
+| A 基线对照 | guest 原 `/bin/bash` | `true & wait` | **≈99-100/100 崩**（历史 90/100、100/100×2 口径见 §1 双口径注记） |
 | B CHILD_MAX workaround（零补丁） | 同 A | `CHILD_MAX=32768; true & wait` | **0/100** |
 | B' 副形态 | 同 A + 外层 `export CHILD_MAX=32768` | `true & wait` | 0/100（若仍崩=环境导入未触发 `sv_childmax`，记录为已知差异，不影响定罪） |
 | C bash 补丁版 | bash-5.3.3-r1 源 + `BGPIDS-FIX-BASH.patch` 编译（musl 动态），原 bash 备份 `/bin/bash.orig` 后替换 | `true & wait` | **0/100** |
@@ -215,10 +216,10 @@ run_t3() {  # $1 = arm label, $2 = 被测命令行
 - `/tmp/bgpids-src/bash53-001..003`：官方补丁（已核对不含 bgpids 改动）。
 - `/tmp/apkfetch/bash-5.3.3-r1.apk` + `APKINDEX`：guest bash 的 Alpine 包来源证明。
 - `/tmp/sigsegv-bin/{bash.d,pc2off.txt}`：反汇编/地址映射（先前 REPRO 工作区产物）。
-- 历史引用：verify-artifacts/REPRO-RESULTS.md（remote worker 持有，崩溃寄存器与 T 变体原始数据）、verify-artifacts/SPEED-SIGSEGV-LOOP.md（我方 18:50 后自写引用记录；其中 T 变体数字为任务书原文转述，非独立实验）。
+- 溯源修正（cross-audit CONSISTENCY-REVIEW.md 39f9802f3）：早期引用的 verify-artifacts/REPRO-RESULTS.md **并不存在**，崩溃寄存器（RIP=0x41499d 等 6 例）原始记录未落档、系任务书/历史转录。可实测溯源的记录：NSPROXY-FIXTLB2-ADDENDUM.md §5.3（回归套件表：T3 ×100 两批 fail=100/100）与 §5.4（T3 判别：签名逐条核对 `VA:0x8 READ|USER`、单发 exit=139、因果链转录自本文 646e4aa43）、SPEED-COW-REAP-FIX-REPORT.md §3.1（T3 90/100，patch2 内核）、verify-artifacts/SPEED-SIGSEGV-LOOP.md（我方 18:50 后自写引用记录；其中 T 变体数字为任务书原文转述，非独立实验）。
 
 ## 11. 局限声明
 
 - 未在 guest 运行时复现/验证（单写者制度 + 禁用串口/QEMU）；StarryOS rlimit 默认值结论基于源码静态阅读（resources.rs:53-71、syscall/resources.rs:150），未经 strace 级运行时确认。
 - bash 行号以 bash-5.3 原版为准，已用反汇编交叉验证结构布局与钳制逻辑一致；bash53-001 对 jobs.c:3539 的一行改动不影响本文行号。
-- T 变体结果数字（T3 99-100/100、T1/T4/T5/T6 不崩等）转述自任务书/历史 REPRO-RESULTS.md，非本次独立实验。
+- T 变体结果数字（T3 99-100/100、T1/T4/T5/T6 不崩等）转述自任务书（原始记录未落档，REPRO-RESULTS.md 不存在），非本次独立实验；T3 另有 90/100 与 100/100×2 历史口径（见 §1 注记）。
