@@ -36,6 +36,58 @@
 
 ---
 
+## 1.1 预检实测记录（2026-12-21，判定点前只读预检；零写入零构建零 QEMU）
+
+> 实测背景：工作树含 fix-tlb2 WIP（`os/StarryOS/kernel/src/mm/aspace/backend/cow/page_index.rs` M +91/−4 未提交，探针改动），HEAD=dbf34fd71。以下全部在该 WIP 现状上实测。
+
+### 1.1.1 三 patch `git apply --check` 对当前工作树（含 WIP）
+
+| 补丁 | 目标位置 | 结果 | 与 page_index.rs WIP 互斥性 |
+|---|---|---|---|
+| PARKGEN-FIX-DRAFT.patch | 仓根（components/ax-task 7 文件） | **PASS** | ✅ 互斥：目标文件集不含 page_index.rs |
+| BGPIDS-FIX-RLIMIT.patch | 仓根（os/StarryOS/kernel/src/task/resources.rs） | **PASS** | ✅ 互斥：task/resources.rs ≠ mm/cow/page_index.rs |
+| BGPIDS-FIX-BASH.patch | bash 源树 /tmp/bgpids-src/bash-5.3 | **PASS**（仓根位置 FAIL 属预期：jobs.c 不在仓内，非冲突） | ✅ 互斥：bash 树在仓外 |
+
+**结论：fix-tlb2 WIP 与三补丁文件集全部互斥，WIP 在场不阻塞任何补丁 apply。**（注意：互斥≠不冲突语义——WIP 提交前后 apply 结果应一致，实施时若 WIP 已演进需重跑本预检。）
+
+### 1.1.2 `git apply --include` 分组拆分 dry-run（--check 版本，不落盘）
+
+| 分组 | 命令（仓根执行） | 结果 |
+|---|---|---|
+| #3 idle 粘滞退避（5 文件） | `git apply --check --include=components/ax-task/src/runtime/cpu.rs --include=components/ax-task/src/runtime/idle_telemetry.rs --include=components/ax-task/src/sched/system/cpu/local/owner_idle.rs --include=components/ax-task/src/sched/system/cpu/remote/mod.rs --include=components/ax-task/src/sched/system/cpu/remote/scheduler.rs verify-artifacts/PARKGEN-FIX-DRAFT.patch` | **PASS** |
+| #1 deferred_work（1 文件） | `git apply --check --include=components/ax-task/src/sched/system/task_system/deferred_work.rs verify-artifacts/PARKGEN-FIX-DRAFT.patch` | **PASS** |
+| #4 WaitQueue（1 文件） | `git apply --check --include=components/ax-task/src/sync/wait_queue.rs verify-artifacts/PARKGEN-FIX-DRAFT.patch` | **PASS** |
+| 三组并集 | 三 --include 组同时给出 | **PASS**（=全量补丁可干净应用，三组恰好覆盖 7 文件 18 hunk） |
+
+**结论：§3 的 F3/F1/F4 拆分命令语法与 hunk 归属实测正确，可直接投产。**
+
+### 1.1.3 材料在位核查（ls 只读）
+
+| 材料 | 状态 | 备注 |
+|---|---|---|
+| /tmp/rootfs-tree | ✅ 在位（bin/bash 789,472 B） | mke2fs -d 树就绪 |
+| /tmp/rootfs-tree/bin/bash.orig | ⚠️ **尚不存在** | 属预期：阶段 3 第 3 步才创建备份（`cp bin/bash bin/bash.orig`）；P8 的备份方案就绪≠备份已存在 |
+| /tmp/ostool/ovmf/x64/code.fd | ✅ 在位（3,653,632 B） | OVMF 固件 |
+| /tmp/soak_fix.py | ✅ 在位（5,519 B） | soak 负载脚本 |
+| /tmp/fork200.c | ✅ 在位（2,286 B） | 阶段 5 显式 200×200 用 |
+
+### 1.1.4 补丁目标文件 git diff 状态清单（供阶段 0 基线快照直接引用）
+
+| 文件 | 状态 | 归属 |
+|---|---|---|
+| components/ax-task/src/runtime/cpu.rs | +0/−0 CLEAN | PARKGEN #3 |
+| components/ax-task/src/runtime/idle_telemetry.rs | +0/−0 CLEAN | PARKGEN #3 |
+| components/ax-task/src/sched/system/cpu/local/owner_idle.rs | +0/−0 CLEAN | PARKGEN #3 |
+| components/ax-task/src/sched/system/cpu/remote/mod.rs | +0/−0 CLEAN | PARKGEN #3 |
+| components/ax-task/src/sched/system/cpu/remote/scheduler.rs | +0/−0 CLEAN | PARKGEN #3 |
+| components/ax-task/src/sched/system/task_system/deferred_work.rs | +0/−0 CLEAN | PARKGEN #1 |
+| components/ax-task/src/sync/wait_queue.rs | +0/−0 CLEAN | PARKGEN #4 |
+| os/StarryOS/kernel/src/task/resources.rs | +0/−0 CLEAN | BGPIDS-RLIMIT |
+| /tmp/bgpids-src/bash-5.3/jobs.c | clean（md5 0c638a88…） | BGPIDS-BASH（仓外） |
+| os/StarryOS/kernel/src/mm/aspace/backend/cow/page_index.rs | **+91/−4 M（WIP）** | 非补丁目标（fix-tlb2 探针 WIP）；回滚锚点勿 `git checkout` 此文件 |
+
+**预检总判定：P2/P3/P7 实测 PASS（bash.orig 空档为阶段 3 计划内动作）；实施第一道门通过。** WIP 警示：任何回滚命令严禁波及 page_index.rs（本手册所有 R* 回滚点均按显式文件集列出，已满足）。
+
 ## 2. 阶段 0 — 基线快照（回滚锚点 R0）
 
 ```sh
