@@ -288,7 +288,7 @@ pub(crate) fn provider<T: Any + Send + Sync>(&self) -> Option<&T> {
 
 > ⚠️极性勘误（§13-C5，2026-12-21）：上段「42-74=慢」**作废**——以 PARKGEN-REAP-ANALYSIS.md §0 为准：**42-74=洪水在场=快（收割及时）；543-634=静默=慢**。「探针构建 6.5x 减速」归因不成立；「基线 450-490」出处不明（ADDENDUM R1-R12 表无对应值，高值段为 543-634，见 CONSISTENCY-REVIEW C5）。本谜挂起，待 storm_delta 定义统一（事件率=10s 窗口 PDDROP 增量）后重算重述。
 
-**杂项**：CEN-R6（旧 census 系列，§12/§13-C1）精确反汇编重推降级 moot（CEN-R6 时代 ELF 已被构建覆盖；结构布局类结论以 DWARF 现值为准，代码变更不影响布局）；CEN-R6 链模型修正（r12 可能是内联 callee 上下文；Cow 变体下 self+0x10=page_size 整数，若 r12=MappingOperation 则 CEN-R6 应崩 VA:0x1020 而非 VA:0x1）已报 lead 转取证勘误。audit-erratum（42e2d09b0）要点：**wake_batch_next(AtomicPtr)@392 = B2 代数 store(1) 优先落点**（与 ordinary_park_generation 写点@360 仅 +32B）；reap_signal@456；±48B 漂移上界作废；判读基准=ThreadCore@336/344/360/392/456 + NsProxy 六槽。数据保全：verify-artifacts/ 基线 fix_r*/soak_r* 共 105 文件已改名 *.baseline.*（R11/R12 page_index 签名原件=fix_r11_fork200.log.baseline.log、fix_r12_mixed.log.baseline.log）+ 副本 baseline-12r/。
+**杂项**：CEN-R6（旧 census 系列，§12/§13-C1）精确反汇编重推降级 moot（CEN-R6 时代 ELF 已被构建覆盖；结构布局类结论以 DWARF 现值为准，代码变更不影响布局）；CEN-R6 链模型修正（r12 可能是内联 callee 上下文；Cow 变体下 self+0x10=page_size 整数，若 r12=MappingOperation 则 CEN-R6 应崩 VA:0x1020 而非 VA:0x1）已报 lead 转取证勘误。audit-erratum 就地勘误（42e2d09b0，落档于本节）要点：**wake_batch_next(AtomicPtr)@392 = B2 代数 store(1) 优先落点**（与 ordinary_park_generation 写点@360 仅 +32B）；reap_signal@456；±48B 漂移上界作废；判读基准=ThreadCore@336/344/360/392/456 + NsProxy 六槽。数据保全：verify-artifacts/ 基线 fix_r*/soak_r* 共 105 文件已改名 *.baseline.*（R11/R12 page_index 签名原件=fix_r11_fork200.log.baseline.log、fix_r12_mixed.log.baseline.log）+ 副本 baseline-12r/。
 
 ### 11.5-补 [PUBCH] 探针正式禁用（三号真相）
 R3（静默 skip 后）洪水仍续且 page= 为真堆指针（0xffff8000…）触发点 slot<0x10000——链探针 `*( *(self+0x10)+0x20 )` 对 File/Shared 变体同样 OOB 误读（CachedPageBacking 仅 8-16B，+0x20 越界读垃圾值）。**定案：[PUBCH] 编码的是 CEN-R6 崩溃时寄存器链、不是运行时不变量，整体方法论错误**。处置：mod.rs:1437 `let skip = true;`（注释指向本节）；k/slot 读保留（guarded，无害）。教训：崩溃现场寄存器链只能当取证线索，不能当通用不变量移植进探针。
@@ -299,7 +299,7 @@ R3（静默 skip 后）洪水仍续且 page= 为真堆指针（0xffff8000…）�
 
 > **⚠️ C1 消歧（§13，2026-12-21）**：本节 R6 改标 **CEN-R6**（旧 census/*.baseline.* 系列，`fix_r06_mixed.baseline.log:301462`，RIP 0xffffffff80703765，WRITE，03:43 构建、04:48–05:04 归档），与 NSPROXY-FIXTLB2-ADDENDUM §3.3 的 **SOAK-R6**（soak A 系列，`fix_r06_mixed.log:100108`，RIP 0xffffffff808b6ae0，VA:0x1 READ、rax=0x0，lower_bound 家族，07:03 起）是**两个系列的两个崩溃**、各自属实；「R6」一名两义的标签冲突已消解，凡引 R6 必须带系列限定，两份引文不得互当同一现场。
 
-> 勘误人：audit-erratum。证据基线：CEN-R6 崩溃记录 `verify-artifacts/fix_r06_mixed.baseline.log`（`Unhandled #PF @ 0xffffffff80703765, fault_vaddr=VA:0x1, error_code=0x2 (WRITE)`，TrapFrame r12=0xffff8000722c7300、r15=0xffff8000722c7390=r12+0x90；BT 标签为旧符号表产物、同 §11.1 勘误不可信）+ DWARF 现值（bin md5 353007461f21）。
+> 勘误人：audit-erratum（勘误人署名，同 storm-reap/fix-tlb2 惯例；勘误就地落档于本节，无独立 audit-erratum.md 文件）。证据基线：CEN-R6 崩溃记录 `verify-artifacts/fix_r06_mixed.baseline.log`（`Unhandled #PF @ 0xffffffff80703765, fault_vaddr=VA:0x1, error_code=0x2 (WRITE)`，TrapFrame r12=0xffff8000722c7300、r15=0xffff8000722c7390=r12+0x90；BT 标签为旧符号表产物、同 §11.1 勘误不可信）+ DWARF 现值（bin md5 353007461f21）。
 
 1. **CEN-R6 签名 `finish_page_publication+0x185` 崩溃链 `*( *(self+0x10)+0x20 )` 修正**：该链**仅在非 Cow 变体（Linear/Shared/File）下成立**；Cow 变体下 +0x10 落 CowBackend.page_size@8 = 0x1000，是**合法整数字段**、不是指针（[PUBCH] 探针 k10=0x1000 实测吻合；若 r12=MappingOperation，CEN-R6 应崩 VA:0x1020 而非 VA:0x1）。崩溃时 r12 很可能不是 MappingOperation 而是内联 callee 上下文（`finish_page_publication` 已内联，nm 无独立符号）。重建精确链需 CEN-R6 时代 objcopy 前 ELF，已被构建覆盖（`/tmp/build_syms` 已空）→ **降级 moot**；结构布局以 DWARF 现值（bin md5 353007461f21）为准，代码变更不影响布局。
 
@@ -323,4 +323,4 @@ R3（静默 skip 后）洪水仍续且 page= 为真堆指针（0xffff8000…）�
 
 6. **C6 soak 身份/轮次-成分勘误（闭环，2026-12-21）**：§11.5 探针轮早期数据段「PID 183376…R3 起=修复核」**更正**为 **PID 183378、R1-R7=基线（fix 前）、R8 起=fix+probe6**（ADDENDUM §5.1 口径正确，soak A 状态日志 R1-R10 逐轮佐证，R5/R6 panic 08:10/08:17 落基线段）；PID 183376 疑为 python 父进程 PID 或笔误。
 
-> 本次未处理（CONSISTENCY-REVIEW 其余项，归各自文档责任人）：C7（T3 基线双口径 90/100 vs 99-100/100）、C9（ADDENDUM 体积/.sig 声明）、C10（已自愈）、C11（REPRO-RESULTS.md 失效引用）、C12（hunk 计数）——见 CONSISTENCY-REVIEW §6 建议表 R7/R9–R12。（C6 已由本节第 6 条闭环；C13 中本文件部分已闭环，WAKESTATE bin md5 快照标签注记见 WAKESTATE-LAYOUT-AUDIT.md 2026-12-21 audit-erratum 勘误。）
+> 本次未处理（CONSISTENCY-REVIEW 其余项，归各自文档责任人）：C7（T3 基线双口径 90/100 vs 99-100/100）、C9（ADDENDUM 体积/.sig 声明）、C10（已自愈）、C11（REPRO-RESULTS.md 失效引用）、C12（hunk 计数）——见 CONSISTENCY-REVIEW §6 建议表 R7/R9–R12。（C6 已由本节第 6 条闭环；C13 中本文件部分已闭环，WAKESTATE bin md5 快照标签注记见 WAKESTATE-LAYOUT-AUDIT.md:132 §2.5（2026-12-21 就地勘误）。）

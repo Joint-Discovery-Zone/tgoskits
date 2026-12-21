@@ -155,9 +155,9 @@ sync/wait_queue.rs:328-332〔行号快照，随 WIP 漂移：现 324-328，reque
 
 **未做**：动态验证（本单为纯静态）；`idle_spin_blocked_*` 具体粘滞项需 mm-ab 遥测数据回填；#2 Retry 退避的 deadline 约束需人工确认。
 
-## 6. storm_delta 口径统一（audit-erratum 勘误补记：只统一定义，不重算）
+## 6. storm_delta 口径统一（audit-erratum 勘误补记〔就地落档，无独立 erratum 文件〕：只统一定义，不重算）
 
-> 背景：CONSISTENCY-REVIEW.md C5【中】判定 storm_delta 极性与数值区间存在三口径不一致，「6.5x 减速谜」随之被 audit-erratum 挂起。本节以**本报告 §0 的极性（洪水=快、静默=慢）为基准**统一定义与引用纪律。
+> 背景：CONSISTENCY-REVIEW.md C5【中】判定 storm_delta 极性与数值区间存在三口径不一致，「6.5x 减速谜」随之被 audit-erratum（勘误人署名）挂起。本节以**本报告 §0 的极性（洪水=快、静默=慢）为基准**统一定义与引用纪律。
 
 **定义（canonical）**：`storm_delta` = **10 秒窗口内 guest 内核串口日志中的 `[PDDROP]` 事件行数**（测量：`grep -c PDDROP`）。`[PDDROP]` 为 `ProcessData::drop` 进程退场事件插桩（task/mod.rs:337 附近，procdata+nsproxy 引用+strong 计数释放），故 storm_delta 度量**进程退场事件率**：数值高=该 10s 窗口进程活动强，数值低=低活动。引用 storm_delta 必须连同测量序列（构建、轮次、负载）一并给出，禁止跨文档裸引数字。
 

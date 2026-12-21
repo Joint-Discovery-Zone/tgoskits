@@ -136,4 +136,4 @@
 | 8 | fork200 显式 RESULT 行 | run_one fork200 分支无 RESULT 行 | fix-tlb2 | soak 判定后补跑回填（不进统计口径） | NSPROXY-FIXTLB2-ADDENDUM.md §5.3 |
 | 9 | futex_stress FSCOMP_FAIL 未重推 | 未重跑（非补丁相关，零 CPU 约束） | 收尾阶段 | 判定后回归预算释放 | RUNBOOK-IMPLEMENTATION.md §1.1 注 |
 | 10 | fix2_r05_fork200.log.sig 0B 空档 | 如实记录的归档完整性缺口 | 收尾阶段 | 补签或正式标注作废 | RUNBOOK-IMPLEMENTATION.md（勘误记录） |
-| 11 | audit-erratum.md 落盘去向 | 4 文引用「audit-erratum」勘误人，但 verify-artifacts/ 无此文件（勘误内容已就地落 FORENSICS:291/302/326、WAKESTATE:5/132、PARKGEN-REAP:158-160） | erratum 责任人 | 确认是否需独立归档或补一行落盘说明 | CONSISTENCY-REVIEW.md:186 |
+| 11 | audit-erratum.md 落盘去向 | **已处置（2026-12-21 audit-erratum）**：无独立 erratum 文件，勘误就地落档；「audit-erratum」系勘误人署名、非文件指针，7 处署名消歧/指向已改（FORENSICS:291/302/326、WAKESTATE:5/132、PARKGEN-REAP:158-160） | —（销账） | 已完成：不建独立文件，理由与落点见 CONSISTENCY-REVIEW §8.6.4 | CONSISTENCY-REVIEW.md §8.6.4 |

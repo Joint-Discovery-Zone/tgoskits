@@ -2,7 +2,7 @@
 
 - 作者：layout-audit（静态审计线，独立于 fix-tlb2 实验线）
 - 日期：2026-12-21
-- **DWARF 校准勘误（bin md5 353007461f21〔快照标签，随构建漂移〕）**：2026-12-21，audit-erratum 以 starryos ELF DWARF（rustc 1.102.0-nightly (8eb778d04 2026-11-12)，`-Cdebuginfo=2`，全量 dump `/tmp/dwarf_full.txt` 30,499,391 行）实测校准 §2 全部偏移；「声明序 8B 推演」表保留作对照，勘误正文见 **§2.5**。
+- **DWARF 校准勘误（bin md5 353007461f21〔快照标签，随构建漂移〕）**：2026-12-21，audit-erratum（勘误人署名；勘误就地落档：本条 + §2.5，无独立 audit-erratum.md 文件）以 starryos ELF DWARF（rustc 1.102.0-nightly (8eb778d04 2026-11-12)，`-Cdebuginfo=2`，全量 dump `/tmp/dwarf_full.txt` 30,499,391 行）实测校准 §2 全部偏移；「声明序 8B 推演」表保留作对照，勘误正文见 **§2.5**。
 - 仓库：/workspace/tgoskits @ zeionl/dsh-on-starryos（基线 HEAD 9bd458c93 取证时点；审计期间 fix-tlb2 补丁①② 未提交于工作区）
 - 方法：纯静态（源码/grep/git 历史推演）。**未跑构建/未取 DWARF**（实验窗口归 fix-tlb2 独占）。
 - 约束遵守：未修改任何代码文件；WTRACE/NSCTOR/NSDROP 插桩宏已与原始逻辑区分（wake_state.rs 写点周边无插桩宏，为原始逻辑）。
@@ -129,7 +129,7 @@
 **推演结论（⚠️ 本段已被 §2.5 DWARF 勘误部分推翻，以下为原文留档）**：`park_generation.store(next=1)` 落错偏移盖 Arc 槽的**直接机制（B1/B2）不成立**——偏移全历史稳定、且最近 Arc 槽（reap_signal ≈0x1A0）距离写点约 −88B，布局方言漂移量级（±48B）够不到任何 Arc 槽。唯一能产生家族签名的布局向量是 B3 wild-self，而它以野指针为前提。
 
 **勘误后结论（DWARF，bin md5 353007461f21〔快照标签，随构建漂移〕，详见 §2.5.4）**：实测写点 park_generation@336、reap_signal@456（写点在槽**前** 120B，方向与推演相反）；最近 Arc 槽 = sched@440（+104B）。**Arc 槽路径维持排除**（+104B/+80B > ±48B 漂移窗）；**⚠️勘误推翻原判断：指针槽路径翻案**——ordinary_park_generation 写点@360 距 wake_batch_next(AtomicPtr)@392 仅 +32B，落在漂移窗内，B2 可产生「代数=0x1 入原始指针槽」的家族同形签名；且 ±48B 漂移上界来自已被推翻的「声明序+尾移」模型（实测为对齐全局重排），跨方言漂移量无静态上界，B1/B2 由「不成立」降级为「Arc 槽路径排除、指针槽路径未排除」。B3 wild-self 仍以野指针为前提（= 假说 A 子机制）不变。
-### 2.5 DWARF 实测勘误（bin md5 353007461f21〔快照标签，随构建漂移：当前 bin md5=2108ce4781e7（2026-12-21 实测）〕，2026-12-21，audit-erratum）
+### 2.5 DWARF 实测勘误（bin md5 353007461f21〔快照标签，随构建漂移：当前 bin md5=2108ce4781e7（2026-12-21 实测）〕，2026-12-21，audit-erratum 就地勘误〔无独立 erratum 文件〕）
 
 > 校准源：starryos ELF DWARF（rustc 1.102.0-nightly (8eb778d04 2026-11-12)，`-Cdebuginfo=2`；全量 dump `/tmp/dwarf_full.txt` 30,499,391 行，grep/awk 查询）。ThreadCore DIE 全 66 个 CGU 一致（byte_size=896、align=8），`reap_signal` 全 CU 同偏移。**rustc 对齐降序重排确认：声明序≠物理序**，本节全部为物理实测值。
 

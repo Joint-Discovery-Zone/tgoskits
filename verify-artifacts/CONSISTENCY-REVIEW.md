@@ -294,3 +294,11 @@
 | #12 | BGPIDS-FIX-BASH.patch 头注 | **已就地更正** | 维持：7cd8308a2 ✓ |
 
 另：文档级失效引用 2 处（REPRO-RESULTS.md、POISON md5/FULL.txt）终态=注记到位 ✓（C11/C8）。
+
+### 8.6.4 audit-erratum.md 落盘去向处置（VERIFICATION-INDEX 悬项 #11，2026-12-21）
+
+**结论：无独立 erratum 文件，勘误就地落档**。「audit-erratum」为勘误人署名（同 storm-reap/fix-tlb2 惯例），非文件指针——勘误落点：FORENSICS:291/302/326、WAKESTATE:5/132（§2.5）、PARKGEN-REAP:158-160，各处自带 commit 锚（42e2d09b0/d20e21b6d/d834ccb68）自证身份；全仓字面「audit-erratum.md」仅出现在 VERIFICATION-INDEX 悬项行自身。
+
+**不建 AUDIT-ERRATUM-NOTES.md 的理由**：独立汇编页=第五本账，此后每次勘误都需双写同步，制造新的跨文漂移面——本轮 C1–C13 全部源于双账/双口径漂移，不再添同类风险源；现有「就地勘误小节 + FORENSICS §13 跨文汇总 + 本审查表」三层落档已覆盖检索需求。
+
+**7 处署名消歧/指向修正（随本次 commit）**：FORENSICS:291（补「就地勘误，落档于本节」）、:302（勘误人署名消歧注）、:326（原「见 WAKESTATE-LAYOUT-AUDIT.md 2026-12-21 audit-erratum 勘误」→「WAKESTATE-LAYOUT-AUDIT.md:132 §2.5」文档:行指路）；WAKESTATE:5（署名消歧注）、:132（§2.5 标题补「就地勘误〔无独立 erratum 文件〕」）；PARKGEN-REAP:158（标题补「就地落档，无独立 erratum 文件」）、:160（补「勘误人署名」）。
