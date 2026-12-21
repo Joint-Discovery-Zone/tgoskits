@@ -111,8 +111,8 @@
 
 | 口径 | 内容 | 权威出处（文档:节） |
 |---|---|---|
-| storm_delta 定义+极性 | 10 秒窗口 [PDDROP] 行数；洪水=快（42-74）、静默=慢（543-634）；450-490/6.5x 禁作判据 | PARKGEN-REAP-ANALYSIS.md §6 |
-| storm_delta 基线段锚值 | fix-R1..R7=74/48/66/612/556/543/617（逐轮核对值，phase-1 fix_r\* 系列） | NSPROXY-FIXTLB2-ADDENDUM.md §5.1 表；SOAK-STATS-TEMPLATE.md §6 转录锚 |
+| storm_delta 定义+极性 | 10 秒窗口 [PDDROP] 行数；洪水=快（42-74）、静默=慢（543-634）；450-490/6.5x 禁作判据（6.5x 已重算作废为定量，2026-12-21，SOAK-STATS-TEMPLATE.md §6.1） | PARKGEN-REAP-ANALYSIS.md §6；SOAK-STATS-TEMPLATE.md §6.1 |
+| storm_delta 基线段锚值 | fix-R1..R7=74/48/66/612/556/543/617（逐轮核对值，phase-1 fix_r\* 系列）；全四序列逐轮实测+描述统计（median/IQR/带宽）见 SOAK-STATS-TEMPLATE.md §6.1 | NSPROXY-FIXTLB2-ADDENDUM.md §5.1 表；SOAK-STATS-TEMPLATE.md §6 转录锚 + §6.1 附表 |
 | 系列前缀消歧（四系定稿） | fix-Rx（=SOAK-Rx/「soak A」，phase-1 fix_r\* 12 轮）/fix2-Rx（phase-2 fix2_r\*≤32 轮）/CEN-Rx（旧 census \*.baseline.\* ~13 轮）/soak_r\* 档（普查档带档名）；禁裸轮号（fix-R10=双零 vs fix2-R10=HIT 同名反义）；R6 必带前缀 | SOAK-STATS-TEMPLATE.md §0 纪律 3（8935ca56c 定稿）；CONSISTENCY-REVIEW.md C1 终判；NSPROXY-PANIC-FORENSICS.md §13-1 |
 | PID 183378 | soak A 权威系列进程号；历史 183376（FORENSICS:285）带注记保留 | NSPROXY-FIXTLB2-ADDENDUM.md §1.1/§5.1；CONSISTENCY-REVIEW.md §8.6③（活口径零残留） |
 | 双零判据 | panic=0 ∧ [IDXTREE]BAD=0，四列联读 | NSPROXY-FIXTLB2-ADDENDUM.md §8；SOAK-STATS-TEMPLATE.md §2.3 冻结 |
@@ -130,11 +130,10 @@
 
 ## 4. 悬项表（2026-12-21 22:25 终刷：按现状重排，已销账项移入 §4.2）
 
-### 4.1 未决悬项（现行 7 项）
+### 4.1 未决悬项（现行 6 项）
 
 | # | 悬项 | 现状（快照 2026-12-21 22:25） | 待谁 | 待什么条件 | 出处 |
 |---|---|---|---|---|---|
-| 1 | 6.5x 重算 | 定量结论挂起，§6 只统一口径不重算 | 风暴定标方（fix-tlb2/收尾补测） | 同口径 storm_delta 重测实验落定标 | PARKGEN-REAP-ANALYSIS.md §6；CONSISTENCY-REVIEW C5 |
 | 3 | POISON-FORK200-PANIC-FULL.txt 去向 | C8 已闭环；轻度残留（「谁清理」未记录）经 CONSISTENCY-REVIEW C8 终判按证据保全口径接受（FORENSICS §13-5 已注记「19:51 已消失」+md5 快照语义） | fix-tlb2（低优） | 手记补一句清理路径即可归档结项 | CONSISTENCY-REVIEW C8/R8 终判 |
 | 4 | soak phase-2 收尾 | **进行中（终刷快照仍在跑：soak_fix.py+qemu 在线）**：fix2 序列 16 轮完跑、fix2-R17 在跑（log 末笔 14:21:25 ROUND 17 start，时戳=云机 UTC）；**HIT 4 轮：fix2-R6/R10/R11/R15**——fix2-R15（fork200，log 14:04:57 panic=True，=22:04 CST）为 ADDENDUM :119「3 panic/13 轮」记破段之后新增 HIT，待 fix-tlb2 滚动记破；判定表未出 | fix-tlb2 | 32 轮跑满 + SOAK-STATS-TEMPLATE 填数 + ADDENDUM §5.2 回填 + 三分支判定出口 | NSPROXY-FIXTLB2-ADDENDUM.md §5.5；SOAK-STATS-TEMPLATE.md §4 |
 | 6 | probe8 落地 | 纯设计已入库（89eaaddf3），零代码；fix-tlb2 工作树 page_index.rs WIP 未提交（CowPageIndexOwner 改名等，37641fe87 手记），落地须 rebase 其 WIP | fix-tlb2 | WIP 收敛后实现 I1-I6 + fix3_* 验证 | PROBE8-DESIGN.md §6 |
@@ -151,3 +150,4 @@
 | 10 | fix2_r05_fork200.log.sig 0B 空档 | **已销账**：0B=该轮 clean 零签名（soak.py/soak_fix.py:79 同一口径 grep 零匹配；fix2-R5 11:39:06–11:55:05 timeout 完跑、panic=False、ARCHIVE 正常）；0B/146B 二值与 24 档各轮 panic 标志一一对应；不可补亦无需补（补签=伪造），语义澄清销账、不标作废 | CONSISTENCY-REVIEW §8.6.5② |
 | 11 | audit-erratum.md 落盘去向 | **已处置**：无独立 erratum 文件，勘误就地落档；「audit-erratum」系勘误人署名、非文件指针，7 处署名消歧/指向已改（FORENSICS:291/302/326、WAKESTATE:5/132、PARKGEN-REAP:158-160） | CONSISTENCY-REVIEW.md §8.6.4 |
 | 9 | futex_stress FSCOMP_FAIL 未重推 | **已销账（2026-12-21 audit-erratum 查证）**：性质=测试管线测量噪声+脚本判定口径问题，**非真实功能缺陷**。FSCOMP_FAIL 系 /tmp/regress_run.sh:26 的 in-guest 用户态测试程序编译失败标记（`cc … /tmp/fs.c && echo FSCOMP_OK || echo FSCOMP_FAIL`），REGR_futex_exit=127=「/tmp/fs 未产出」自洽，与内核无关；二因并存均属测试管线：①串口 heredoc 推送失真（push() 经 /tmp/serial_in 粘源码、无回读校验，fix-tlb2 当时归因）；②当版源码 `#include <linux/futex.h>` 而 guest 无 linux-headers（futex_stress_diag.c 头注「去掉 linux/futex.h 依赖（guest 无 linux-headers），常量内联」）。事件原始串口日志已不可考（/tmp/serial_out.log 17 万行现为 soak 会话日志，无 FSCOMP/REGR_ 残留），旧测试桩无需亦不可补重推。**其本应覆盖的 futex 回归面已被更强证据覆盖**：futex-dig 对照实验收口（内核 futex/wake 无丢唤醒、与 patch2 无关，3/3 红=测试桩 end-of-stream 缺陷，签名恒 WAIT_TIMEOUT f0=f1=400000）；T1-v2 正式版（fsfix 语义，verify-artifacts/futex_stress.c md5 7003658a）在 patch2-1 内核 7dda34bf 2 轮×200000 全绿（ALL_2_ROUNDS_PASS，40 万次唤醒零丢唤醒） | /tmp/regress_run.sh:26；NSPROXY-FIXTLB2-ADDENDUM.md :31/:106/§9 遗留 3；SPEED-COW-REAP-FIX-REPORT.md「T1-v2 正式版」节（5a139e523 收官） |
+| 1 | 6.5x 重算 | **已销账（2026-12-21 audit-erratum 只读重算）**：旧对比=「探针构建 42-74 vs 基线 450-490」（FORENSICS §11.5，旧极性「低值=慢」）；出处全定标：42-74↔fix 洪水段 fix-R1..R3 实测 48-74（「42」端点无归档读数）、450-490↔CEN-R1..R13 实测 444-491、543-634↔fix 静默段 fix-R4..R12 实测 min-max。重算=**跨序列事件率比值 ≈7.2x**（CEN 中位 475 ÷ fix 洪水段中位 66；旧 6.5x 为端点约数）→ 按定稿口径（跨序列禁作判据）**定量结论作废**；旧极性勘误后方向反转（42-74=快），「探针构建 6.5x 减速」归因一并作废；保留为方向性线索（收割不及时+idle 自旋放大=storm_delta 翻转旁证，PARKGEN §4 同向）。同序列内合法比（参照）：fix 静默/洪水段中位比 588/66≈8.9x。剩余不可算（如实标注，不阻塞销账）：「42」端点出处不明；「探针构建 vs 基线构建」成对对照序列缺档（须新实验）。全序列逐轮实测+描述统计见 SOAK-STATS-TEMPLATE.md §6.1 | SOAK-STATS-TEMPLATE.md §6.1 附表 A/B/C（本次重提取）；NSPROXY-PANIC-FORENSICS.md §11.5/§13-C5；PARKGEN-REAP-ANALYSIS.md §6；CONSISTENCY-REVIEW C5 |
