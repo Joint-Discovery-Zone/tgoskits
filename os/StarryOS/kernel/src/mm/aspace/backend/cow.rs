@@ -59,6 +59,7 @@ pub(super) struct CowRollbackOwner {
 
 impl CowRollbackOwner {
     pub(super) fn complete(self) -> StarryResult {
+        pages_drain(&self.pages);
         if ZeroPage::owns(&self.page) {
             return Ok(());
         }
@@ -73,9 +74,28 @@ impl CowRollbackOwner {
             let mut pages = self.pages.lock_irqsave();
             pages.discard_pending(&self.page)?
         };
-        drop(retired);
+        pages_bury(&self.pages, retired);
         Ok(())
     }
+}
+
+/// Reclaims one operation cycle of deferred index retirement storage.
+/// Destruction runs outside every guard; the drain only swaps pointers.
+fn pages_drain(pages: &Arc<RawSpinLock<CowPageIndex>>) {
+    let graveyard = pages.lock_irqsave().take_graveyard();
+    drop(graveyard);
+}
+
+/// Defers destruction of a retirement to the next safe-point drain.
+fn pages_bury(pages: &Arc<RawSpinLock<CowPageIndex>>, reservation: CowPageIndexReservation) {
+    let overflow = pages.lock_irqsave().bury(reservation);
+    drop(overflow);
+}
+
+/// Defers destruction of a displaced owner the same way.
+fn pages_bury_owner(pages: &Arc<RawSpinLock<CowPageIndex>>, owner: CowPageIndexOwner) {
+    let overflow = pages.lock_irqsave().bury_owner(owner);
+    drop(overflow);
 }
 
 impl CowPageIndexOwner {
@@ -327,10 +347,12 @@ impl CowBackend {
     }
 
     pub(crate) fn page_object_for_frame(&self, paddr: PhysAddr) -> Option<Arc<PageObject>> {
+        pages_drain(&self.pages);
         self.pages.lock_irqsave().get(paddr)
     }
 
     pub(crate) fn publish_page_object(&self, page: &Arc<PageObject>) -> StarryResult {
+        pages_drain(&self.pages);
         if ZeroPage::owns(page) {
             return Ok(());
         }
@@ -346,11 +368,12 @@ impl CowBackend {
             let mut pages = self.pages.lock_irqsave();
             pages.publish(page)?
         };
-        drop(displaced);
+        pages_bury_owner(&self.pages, displaced);
         Ok(())
     }
 
     pub(crate) fn restore_page_identity(&self, page: &Arc<PageObject>) -> StarryResult {
+        pages_drain(&self.pages);
         if ZeroPage::owns(page) {
             return self
                 .pages
@@ -385,11 +408,14 @@ impl CowBackend {
             };
             // A missing identity may replace storage and expired Weak owners;
             // an existing identity returns its displaced strong/weak owner.
-            // Release both only after the IRQ-saving index guard is gone.
-            drop(reservation);
+            // Release both only after the IRQ-saving index guard is gone —
+            // deferred through the graveyard to the next safe-point drain.
+            pages_bury(&self.pages, reservation);
             match result {
                 Ok(displaced) => {
-                    drop(displaced);
+                    if let Some(displaced) = displaced {
+                        pages_bury_owner(&self.pages, displaced);
+                    }
                     return Ok(());
                 }
                 Err(CowPageIndexInsertError::StaleReservation) => continue,
@@ -531,6 +557,7 @@ impl CowBackend {
     }
 
     fn discard_pending_index_entry(&self, page: &Arc<PageObject>) -> StarryResult {
+        pages_drain(&self.pages);
         if ZeroPage::owns(page) {
             return Ok(());
         }
@@ -546,11 +573,12 @@ impl CowBackend {
             let mut pages = self.pages.lock_irqsave();
             pages.discard_pending(page)?
         };
-        drop(retired);
+        pages_bury(&self.pages, retired);
         Ok(())
     }
 
     fn insert_pending_page(&self, page: &Arc<PageObject>) -> StarryResult {
+        pages_drain(&self.pages);
         loop {
             let capacity = {
                 let pages = self.pages.lock_irqsave();
@@ -563,8 +591,9 @@ impl CowBackend {
             };
             // This owns both replaced storage and expired Weak entries.
             // Neither is allowed to reach its allocator destructor under the
-            // IRQ-saving index guard.
-            drop(reservation);
+            // IRQ-saving index guard, so both are deferred through the
+            // graveyard and only destroyed at the next safe-point drain.
+            pages_bury(&self.pages, reservation);
             match result {
                 Ok(()) => return Ok(()),
                 Err(CowPageIndexInsertError::StaleReservation) => continue,

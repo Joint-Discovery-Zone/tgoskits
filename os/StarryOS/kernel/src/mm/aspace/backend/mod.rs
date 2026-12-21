@@ -1423,6 +1423,32 @@ impl MappingOperation {
         va: VirtAddr,
         page: &Arc<super::objects::PageObject>,
     ) -> StarryResult {
+        {
+            // fix-tlb2 NSPROXY-PROBE (patch3b): handle sanity on the R6 crash
+            // chain, from objdump of the misbehaving build:
+            //   mov 0x10(%r12),%rax -> mov 0x20(%rax),%rcx -> lock incq (%rcx)
+            // r12 ~= &self, so the bad slot is *( *(self+0x10) + 0x20 ).
+            let page_h = Arc::as_ptr(page) as usize;
+            let selfp = self as *const Self as usize;
+            let _discr = unsafe { (selfp.wrapping_add(152) as *const usize).read() };
+            // DWARF: MappingOperationKind discr at self+152; Linear=3/Cow=DEFAULT(none)/Shared=5/File=6
+            // payloads hold INTEGER fields at +8 (CowBackend.page_size=0x1000),
+            // so the chain check only applies to Shared=5/File=6.
+            let skip = true; // [PUBCH] probe DISABLED: the chain offsets encode the R6 crash-context, not a runtime invariant (false-positive flood; see NSPROXY-PANIC-FORENSICS.md 11.5)
+            let k = unsafe { (selfp.wrapping_add(0x10) as *const usize).read() };
+            let k_ok = (0xffff_8000_0000_0000usize..=0xffff_ffff_ffff_0000usize).contains(&k);
+            let slot = if k_ok {
+                unsafe { (k.wrapping_add(0x20) as *const usize).read() }
+            } else {
+                0usize
+            };
+            if !skip && (page_h < 0x10000 || !k_ok || slot < 0x10000) {
+                warn!(
+                    "[PUBCH] BAD handle page={:#x} self={:#x} k10={:#x} slot20={:#x} va={:#x}",
+                    page_h, selfp, k, slot, va.as_usize()
+                );
+            }
+        }
         match &self.kind {
             MappingOperationKind::Cow(cow) => cow.publish_page_object(page),
             MappingOperationKind::File(file) => file.finish_page_publication(va, page),

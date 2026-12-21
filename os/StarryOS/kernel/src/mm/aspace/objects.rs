@@ -97,9 +97,13 @@ fn release_data_frame(paddr: PhysAddr, align: usize) {
 
 impl FrameLease {
     /// Looks up the provider capability retained by this allocation, including
-    /// subleases. It grants no ownership beyond the lifetime of this lease.
-    pub(crate) fn provider<T: Any + Send + Sync>(&self) -> Option<&T> {
-        self.allocation._anchor.as_ref()?.downcast_ref()
+    /// subleases. The returned handle pins the provider object (`_anchor`) for
+    /// as long as the caller holds it: it stays valid across blocking copies and
+    /// publications even when the page cache retires the anchor concurrently.
+    /// This closes the unanchored-borrow UAF window where a bare `&T` could
+    /// dangle once `_anchor`'s Arc was dropped by the retirement path.
+    pub(crate) fn provider<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
+        self.allocation._anchor.clone()?.downcast::<T>().ok()
     }
 
     pub(super) fn is_exclusive_base_allocation(&self) -> bool {

@@ -51,6 +51,14 @@ pub(super) struct CowPageIndexReservation {
 }
 
 impl CowPageIndexReservation {
+    pub(super) const fn empty() -> Self {
+        Self {
+            prepared: None,
+            retired: None,
+            retired_owner: None,
+        }
+    }
+
     pub(super) fn try_with_capacity(capacity: usize) -> StarryResult<Self> {
         let prepared = match capacity {
             0 => None,
@@ -73,9 +81,40 @@ impl CowPageIndexReservation {
     }
 
     fn retire(&mut self, mut node: Box<Node>) {
-        debug_assert!(node.left.is_none() && node.right.is_none());
+        if node.left.is_some() || node.right.is_some() {
+            // Release-mode guard: a retired node must already be unlinked.
+            // Leaking beats corrupting the retirement chain with a node whose
+            // subtree may still be reachable from the live tree.
+            warn!("COW retire of a linked node leaked it instead of freeing");
+            core::mem::forget(node);
+            return;
+        }
         node.right = self.retired.take();
         self.retired = Some(node);
+    }
+
+    /// Zero-allocation merge of `other`'s deferred storage into `self`.
+    /// Only pointer surgery happens here, so this is legal under the
+    /// IRQ-saving index guard: no allocator destructor runs.
+    fn absorb(&mut self, mut other: Self) -> Option<CowPageIndexOwner> {
+        // Unowned prepared storage joins the retirement chain as a plain node.
+        if let Some(mut node) = other.prepared.take() {
+            node.right = self.retired.take();
+            self.retired = Some(node);
+        }
+        // Splice the other chain in front of ours, node by node.
+        let mut chain = other.retired.take();
+        while let Some(mut node) = chain {
+            chain = node.right.take();
+            node.right = self.retired.take();
+            self.retired = Some(node);
+        }
+        if self.retired_owner.is_none() {
+            self.retired_owner = other.retired_owner.take();
+            None
+        } else {
+            other.retired_owner.take()
+        }
     }
 }
 
@@ -98,6 +137,11 @@ pub(super) struct CowPageIndex {
     root: Link,
     prune_after: Option<usize>,
     pub(super) zero_page: Option<Arc<PageObject>>,
+    /// Retirement graveyard: deferred-drop storage for everything unlinked
+    /// from this index. Items stay allocated until the next safe-point drain
+    /// ([`Self::take_graveyard`]), so a reader racing one operation cycle
+    /// still finds live memory instead of a reused allocation.
+    graveyard: CowPageIndexReservation,
 }
 
 impl CowPageIndex {
@@ -106,7 +150,36 @@ impl CowPageIndex {
             root: None,
             prune_after: None,
             zero_page: None,
+            graveyard: CowPageIndexReservation::empty(),
         }
+    }
+
+    /// Defers destruction of retired storage to the next safe-point drain.
+    /// Returns an owner that did not fit; the caller must drop it outside
+    /// every guard.
+    pub(super) fn bury(
+        &mut self,
+        reservation: CowPageIndexReservation,
+    ) -> Option<CowPageIndexOwner> {
+        self.graveyard.absorb(reservation)
+    }
+
+    /// Defers a displaced owner the same way.
+    pub(super) fn bury_owner(
+        &mut self,
+        owner: CowPageIndexOwner,
+    ) -> Option<CowPageIndexOwner> {
+        if self.graveyard.retired_owner.is_none() {
+            self.graveyard.retired_owner = Some(owner);
+            None
+        } else {
+            Some(owner)
+        }
+    }
+
+    /// Swaps the accumulated graveyard out for a fresh one.
+    pub(super) fn take_graveyard(&mut self) -> CowPageIndexReservation {
+        core::mem::replace(&mut self.graveyard, CowPageIndexReservation::empty())
     }
 
     #[cfg(all(test, axtest))]

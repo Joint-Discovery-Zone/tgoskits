@@ -353,13 +353,13 @@ impl ProcessNamespaceUpdate<'_> {
 
     pub(crate) fn publish(self, replacement: NsProxy) {
         let replacement = Arc::new(replacement);
-        warn!("[NSNEW] obj={:p} strong={}", Arc::as_ptr(&replacement), Arc::strong_count(&replacement));
+        replacement.probe_slots("NSNEW", Arc::as_ptr(&replacement) as usize, Arc::strong_count(&replacement));
         let previous = {
             let mut current = self.publication.lock_irqsave();
             core::mem::replace(&mut *current, replacement)
         };
         drop(self);
-        warn!("[NSDROP] obj={:p} strong={}", Arc::as_ptr(&previous), Arc::strong_count(&previous));
+        previous.probe_slots("NSDROP", Arc::as_ptr(&previous) as usize, Arc::strong_count(&previous));
         drop(previous);
     }
 }
