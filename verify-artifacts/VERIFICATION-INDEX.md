@@ -62,6 +62,7 @@
 
 - `baseline-12r/` + `*.baseline.log`/`*.baseline.sig`：基线 12 轮副本 + 105 文件证据改名保全（994b70cfd）。
 - `soak_rNN_<variant>.baseline.log(+.sig)`：soak 系列轮归档（R31-R40 在列）；`fix_rNN_*`/`fix2_rNN_*`：探针/phase-2 轮归档（RUNBOOK 归档命名纪律 fix2_rNN_* 防覆盖）。fix2_r05_fork200.log.sig 为 0B（=clean 零签名，已销账澄清，见 §4.2 原#10）；fix2_rNN_* 归档滚动增补中（快照至 fix2_r16）。
+- `serial_out.poison-1.log.gz` / `serial_out.old.log.gz`：**易失区抢救性转存（2026-12-21，audit-erratum）**——/tmp 原始串口全量日志抢入 git。①poison-1：poison-1 run 全量串口原件（25,725,908B→gz 1,797,891B；raw md5 `0446c11c25fa10c3eccc58eddeea5ebd`，gz md5 `6bf4b9512b234d4fb5a39f8244c5f360`）＝悬项 #3 FULL.txt 主位假说的重建源（POISON-FORK200-PANIC.txt 摘录逐行可对其 :211040，全 log 仅 1 panic=VA:0x10 pseudofs 场景）；②old：Dec 20 约 4.8h 长会话全量串口（426,987,533B→gz 26,366,631B；raw md5 `ba2d46fce4e733c37683552aee0f9e6e`，gz md5 `581106c6d86c6a751238a02017d2fc16`）＝含 `futex_stress/fix ALL_2_ROUNDS_PASS` 绿灯原始记录（#9 销账 primary evidence，SPEED-COW-REAP-FIX-REPORT「T1-v2 正式版」节之原始件）+ 82 个独有 POISON-HIT PA（与 POISON-HITS-full.txt 的 93 个 PA 仅 5 个重叠）。两件 `gzip -t` 校验通过。
 
 ## 2. commit 台账
 
