@@ -1,0 +1,28 @@
+# BGPIDS-FIX-BASH.patch — bash 5.3 bgpids NULL-deref fix (REVIEW DRAFT — DO NOT APPLY during fix-tlb2 soak)
+# Target: bash-5.3 (GNU) == Alpine bash-5.3.3-r1 payload (guest /bin/bash "5.3.3(1) release").
+# Line-drift note: bash53-001..003 touch only jobs.c:3539 (posix `wait -n`),
+# lib/sh/anonfile.c and subst.c — none disturb the context around jobs.c:784 or
+# jobs.c:5412, so these hunks apply unchanged to bash-5.3 + bash53-001..003.
+# Hunk 1 (jobs.c:786) = minimal crash fix at the point of use.
+# Hunk 2 (jobs.c:5412) = root-cause normalization of js.c_childmax == 0.
+# Independently takeable; taking both is defense in depth.
+--- a/jobs.c
++++ b/jobs.c
+@@ -782,7 +782,7 @@
+ 
+   nsize_max = TYPE_MAXIMUM (ps_index_t);
+   nsize_cur = (ps_index_t)js.c_childmax;
+-  if (nsize_cur < 0)				/* overflow */
++  if (nsize_cur <= 0)				/* overflow, or c_childmax unset (0) */
+     nsize_cur = MAX_CHILD_MAX;
+ 
+   while (nsize > 0 && nsize < nsize_cur)	/* > 0 should catch overflow */
+@@ -5410,7 +5410,7 @@
+     {
+       errno = 0;
+       lmaxchild = getmaxchild ();
+-      if (lmaxchild < 0 && errno == 0)
++      if (lmaxchild <= 0 && errno == 0)
+         lmaxchild = MAX_CHILD_MAX;		/* assume unlimited */
+     }
+   if (lmaxchild < 0)

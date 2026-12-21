@@ -162,6 +162,52 @@ musl 1.2.5 `src/conf/sysconf.c`：
 3. 反向验证诊断链：guest 内 `bash -c 'ulimit -u unlimited; true & wait'` 之类不可用（`ulimit -u` 设 NPROC 会被 0-max 卡住）；可用 `bash -c 'echo $BASH_CHILD_MAX'`…（无直接内省），建议改用 strace/ltrace 级确认 `getrlimit(RLIMIT_NPROC)` 返回 0（若 guest 具备）。
 4. 回归：T1/T4/T5/T6 保持不崩（bgp_add 不再到达 NULL 解引用后，T3 也不崩）。
 
+### 9.5 修复草案（review-ready，未应用）与 A/B 验证方案（2026-12-21 追加）
+
+按 lead 续活要求（模式照 PARKGEN-FIX-DRAFT.patch：**只存 .patch 不应用**——fix-tlb2 soak A/B 判定点前动源码=污染实验）落三条修复路线的具体草案。产物（均在本目录，均为纯 unified diff，`git apply --check` 验证通过但**未应用**、工作树未动）：
+
+- `BGPIDS-FIX-BASH.patch` —— bash `jobs.c` 双 hunk：
+  - **Hunk 1（崩溃点最小修复，jobs.c:786）**：`if (nsize_cur < 0)` → `if (nsize_cur <= 0)`——`js.c_childmax==0` 时不再得到「表容量 0 → 永不分配」，回退 MAX_CHILD_MAX(32768)。
+  - **Hunk 2（根因归一，jobs.c:5412）**：`set_maxchild` 里 `if (lmaxchild < 0 && errno == 0)` → `if (lmaxchild <= 0 && errno == 0)`——把 `getrlimit(RLIMIT_NPROC).rlim_cur==0`（musl `sysconf(_SC_CHILD_MAX)==0`）与 indeterminate(-1) 同等对待。注意该函数在 `getmaxchild()` 前有 `errno = 0;`，故 `errno==0` 判定可靠。
+  - 两 hunk 可独立取舍（Hunk 1 足以止崩；Hunk 2 才修 `js.c_childmax==0` 本身，连带修 jobs.c:858 `bgpids.npid > js.c_childmax` 与 jobs.c:5237 `ndeadproc <= js.c_childmax` 的语义）；建议同取，纵深防御。
+  - **行号漂移声明**：目标源 = bash-5.3（GNU）= Alpine bash-5.3.3-r1 内容（guest `/bin/bash` "5.3.3(1) release"）；bash53-001 只改 `jobs.c:3539`（posix `wait -n` 加 `(flags & JWAIT_WAITING) == 0`）、002 只改 `lib/sh/anonfile.c`、003 只改 `subst.c`/`tests/quotearray.right`——**均不触碰 jobs.c:782-790 与 jobs.c:5406-5418 的上下文**，两 hunk 对 bash-5.3 与 bash-5.3+001..003 均零漂移。
+- `BGPIDS-FIX-RLIMIT.patch` —— `os/StarryOS/kernel/src/task/resources.rs`：`Rlimits::default()` 补齐 Linux 语义默认值 + 新增 `AX_NPROC_LIMIT: u64 = 8192` 常量 + 扩展单测断言。**取值出处**（Linux v6.6）：
+  - `include/asm-generic/resource.h` `INIT_RLIMITS`：`RLIMIT_CPU/FSIZE/RSS/AS/LOCKS = {RLIM_INFINITY, RLIM_INFINITY}`；`RLIMIT_CORE = {0, RLIM_INFINITY}`；`RLIMIT_NPROC/SIGPENDING = {0, 0}`（初始种子！）；`RLIMIT_NICE/RTPRIO = {0, 0}`（照抄，维持现状）。
+  - `kernel/fork.c` `fork_init()`：`init_task.signal->rlim[RLIMIT_NPROC].rlim_cur = max_threads/2; ...rlim_max = max_threads/2;`，`RLIMIT_SIGPENDING = RLIMIT_NPROC`——即 **Linux 自己也靠 fork_init 这一步才把 {0,0} 补成非零**，StarryOS 缺的正是这一步（对照 musl：`sysconf(_SC_CHILD_MAX)` 透传 `getrlimit(NPROC).rlim_cur`；对照 procps：`ulimit -u` 直读该值，0 显示为 0 会被脚本当「无进程额度」）。
+  - `AX_NPROC_LIMIT = 8192`：StarryOS 无 max_threads 概念，取有限正值即可（bash 侧另有 MAX_CHILD_MAX=32768 硬顶；NPROC 语义上是「每用户可创建进程数」的软/硬限额，将来内核加 fork 限流时可再对表）。
+  - **风险：低**。全内核 grep：`RLIMIT_NPROC/AS/CPU/FSIZE/CORE/RSS/LOCKS/SIGPENDING` **零执法点**（仅 STACK/DATA/NOFILE/MEMLOCK/MSGQUEUE/RTTIME/NICE/RTPRIO 有引用），本补丁只改变 getrlimit 观测值与用户态推导（bash 表容量、`ulimit -u` 显示等），不改变任何内核行为。若未来内核为这些槽加执法，需按「真限额」重新评审 8192 与 ∞ 的取值。
+- `BGPIDS-FIX-DRAFT.patch` —— 上面两份 diff 的合并 review 单文件（含两份出处/风险 preamble）。分向验证命令见文件头：仓库内 `git apply --check --include='os/StarryOS/kernel/src/task/resources.rs'`；bash 树内 `git apply --check --include='jobs.c'`。
+- 三份补丁的 `git apply --check` 实测结果（2026-12-21，**未 apply**）：BGPIDS-FIX-BASH.patch @ /tmp/bgpids-src/bash-5.3（bash-5.3 原版树）= PASS；BGPIDS-FIX-RLIMIT.patch @ /workspace/tgoskits = PASS；BGPIDS-FIX-DRAFT.patch 两个 --include 分向 = PASS。
+
+#### A/B 验证脚本方案（交 A/B 执行 agent；本 agent 未跑 QEMU/串口）
+
+约定：三条路线全部**等 fix-tlb2 soak A/B 判定点后**才可应用（应用本身也交给对应 owner：bash 补丁=本战役、内核补丁=内核 agent）；每臂 = T3 模式 `bash -c 'true & wait'` × 100，判据 = **exit=139 计数** + dmesg `VA:0x8` READ|USER 新增条数；建议 3 轮取稳定值。
+
+```sh
+# 夹具 t3_arm.sh —— 计数 SIGSEGV 退出码 139 与 dmesg 差分
+run_t3() {  # $1 = arm label, $2 = 被测命令行
+  before=$(dmesg | grep -c 'VA:0x8')
+  fail=0
+  for i in $(seq 1 100); do
+    bash -c "$2"
+    [ $? -eq 139 ] && fail=$((fail+1))
+  done
+  echo "$1: SIGSEGV=$fail/100 dmesg_delta=$(( $(dmesg | grep -c 'VA:0x8') - before ))"
+}
+```
+
+| 臂 | 环境准备 | 被测命令行（$2） | 预期 |
+|---|---|---|---|
+| A 基线对照 | guest 原 `/bin/bash` | `true & wait` | **≈99-100/100 崩** |
+| B CHILD_MAX workaround（零补丁） | 同 A | `CHILD_MAX=32768; true & wait` | **0/100** |
+| B' 副形态 | 同 A + 外层 `export CHILD_MAX=32768` | `true & wait` | 0/100（若仍崩=环境导入未触发 `sv_childmax`，记录为已知差异，不影响定罪） |
+| C bash 补丁版 | bash-5.3.3-r1 源 + `BGPIDS-FIX-BASH.patch` 编译（musl 动态），原 bash 备份 `/bin/bash.orig` 后替换 | `true & wait` | **0/100** |
+| D 内核补丁版（内核 agent 领取） | 打 `BGPIDS-FIX-RLIMIT.patch` 重建 guest，**原版 bash** | `true & wait` | **0/100** |
+
+- 臂 B 细节：`CHILD_MAX=32768` 必须在 bash **内部赋值**（`sv_childmax` 是赋值钩子；环境导入是否触发未验证，故主形态用脚本内赋值——赋值后 `set_maxchild(32768)`：`nchild=32768` 不小于 `lmaxchild=0`、不超过 MAX_CHILD_MAX → `js.c_childmax=32768`）。
+- 臂 D 反向断言：新内核 guest 内 `bash -c 'ulimit -u'` 应显示 8192（替代原 0）；这是链条第 1 环的直接运行时确认（补 §11 局限中「未做运行时确认」的缺口）。
+- 预期矩阵收口：A≈100 fail，B=B'=C=D=0 fail。异常分支：B≠0 而 C=0 → 仅 workaround 路径问题（预期内差异）；C≠0 → Hunk1/Hunk2 之外还有第二崩溃路径，回查 §2 反汇编（`bgp_getindex` guard jobs.c:812 与 `bgp_resize` 分配 guard jobs.c:795 已在 Hunk1 覆盖，理论上不存在）；D≠0 → RLIMIT_NPROC 非唯一触发源，回查 §3 条件 3（`sysconf` 返回 0 的另一种来源）。
+
 ## 10. 证据物清单（均在 remote 主机 /tmp，临时产物）
 
 - `/tmp/sigsegv-bin/bash`：从崩溃现场（dmesg core dump）提取的 guest bash，版本 `5.3.3(1) release`，动态链接 musl；反汇编证据来源。
