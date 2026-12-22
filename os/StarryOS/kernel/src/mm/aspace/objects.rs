@@ -103,6 +103,26 @@ fn anchor_slot_words(allocation: &FrameAllocation) -> [usize; 2] {
     }
 }
 
+/// Linear-map Arc-handle word check for neighbor-host single-word slots
+/// (NsProxy-family semantics: heap Arc blocks live in the linear map). Never
+/// dereferences the suspect word, so a poisoned slot can only cost a warn —
+/// no self-trap risk on the residue family (0x1/0x21, R18 non-canonical).
+pub(crate) fn arc_word_ok(word: usize) -> bool {
+    word >= 0xffff800000000000 && word < 0xffff800080000000 && (word & 7) == 0
+}
+
+/// Warn-only single-word slot probe (fix3 slot-surface expansion to neighbor
+/// hosts, lead 2026-12-22). [COWANCHOR] BAD lines are fix4 true-signal
+/// judges; routine lines are not emitted here at all.
+pub(crate) fn probe_arc_slot(host: &str, tag: &str, slot: usize, word: usize) {
+    if !arc_word_ok(word) {
+        let ep = COWANCHOR_EPOCH.fetch_add(1, Ordering::Relaxed);
+        warn!(
+            "[COWANCHOR] BAD host={host} tag={tag} slot={slot:#x} data={word:#x} epoch={ep}"
+        );
+    }
+}
+
 fn cowanchor_log(kind: &str, alloc: usize, pair: [usize; 2]) -> bool {
     let epoch = COWANCHOR_EPOCH.fetch_add(1, Ordering::Relaxed);
     if kind == "BAD" || COWANCHOR_LOGS.fetch_add(1, Ordering::Relaxed) < 64 {
@@ -1246,6 +1266,15 @@ pub struct MappingSlot {
 }
 
 impl MappingSlot {
+    /// Warn-only page-slot check (fix3 slot-surface expansion): validate the
+    /// Arc<PageObject> handle word this slot owns — the same 0x1-residue
+    /// family that hit FrameAllocation._anchor targets sibling Arc slots.
+    pub(crate) fn probe_slot(&self, tag: &str) {
+        let slot = core::ptr::addr_of!(self.page) as usize;
+        let word = unsafe { (slot as *const usize).read() };
+        probe_arc_slot("ms-page", tag, slot, word);
+    }
+
     #[cfg(test)]
     pub(crate) fn new(
         mapping: MappingId,

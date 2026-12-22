@@ -3010,9 +3010,21 @@ impl AddrSpace {
         match replacement {
             None => {
                 let updated = 'update: {
-                    let Some(current) = self.mapping_slots.get(&key).cloned() else {
+                    let Some(held) = self.mapping_slots.get(&key) else {
                         break 'update Err(StarryError::BadState);
                     };
+                    // [COWANCHOR] clone-face bracket (slot-surface expansion):
+                    // validate the map-held Arc<MappingSlot> handle word and
+                    // the slot's page word before Arc::clone (the r9
+                    // Arc<MappingSlot>::clone death face). Warn-only.
+                    crate::mm::aspace::objects::probe_arc_slot(
+                        "ms-map",
+                        "fault-finish",
+                        held as *const _ as usize,
+                        unsafe { (held as *const Arc<MappingSlot> as *const usize).read() },
+                    );
+                    held.probe_slot("fault-finish");
+                    let current = held.clone();
                     if previous
                         .as_ref()
                         .is_none_or(|prev| !Arc::ptr_eq(prev, &current))
@@ -3337,6 +3349,18 @@ impl AddrSpace {
         };
 
         if let Some(previous) = &previous {
+            // [COWANCHOR] drop-face bracket (slot-surface expansion): probe
+            // the map-held handle word and the slot's page word before the
+            // retirement remove — the dec-side death face warns first.
+            if let Some(held) = self.mapping_slots.get(&key) {
+                crate::mm::aspace::objects::probe_arc_slot(
+                    "ms-map",
+                    "remove",
+                    held as *const _ as usize,
+                    unsafe { (held as *const Arc<MappingSlot> as *const usize).read() },
+                );
+                held.probe_slot("remove");
+            }
             let Some(current) = self.mapping_slots.remove(&key) else {
                 return Err(StarryError::BadState);
             };

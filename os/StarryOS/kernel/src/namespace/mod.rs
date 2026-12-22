@@ -64,7 +64,7 @@ impl NsProxy {
             }
         }
         if nbad > 0 {
-            warn!("[{}] BAD obj={:#x} ep={} strong={} slots=[{:#x} {:#x} {:#x} {:#x} {:#x} {:#x}] badidx={:?}",
+            warn!("[COWANCHOR] BAD host=nsp-{} obj={:#x} ep={} strong={} slots=[{:#x} {:#x} {:#x} {:#x} {:#x} {:#x}] badidx={:?}",
                 tag, obj, ep, strong,
                 slots[0], slots[1], slots[2], slots[3], slots[4], slots[5],
                 &bad[..nbad]);
@@ -109,6 +109,11 @@ impl NsProxy {
     /// namespace is persistent and therefore inherited unchanged.
     pub fn clone_all(&self) -> Self {
         warn!("[NSCTOR] clone_all");
+        // [COWANCHOR] fork-face bracket (slot-surface expansion): check every
+        // handle slot BEFORE the six Arc clones below — a poisoned slot turns
+        // the NSPROXY clone-side `lock incq` death face into a warn-first
+        // record. Warn-only: the clones proceed unchanged.
+        self.probe_slots("NSFORK", self as *const Self as usize, 0);
         Self {
             uts_ns: self.uts_ns.clone(),
             ipc_ns: self.ipc_ns.clone(),

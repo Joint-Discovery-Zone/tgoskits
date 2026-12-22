@@ -348,7 +348,16 @@ pub(crate) struct ProcessNamespaceUpdate<'a> {
 
 impl ProcessNamespaceUpdate<'_> {
     pub(crate) fn snapshot(&self) -> Arc<NsProxy> {
-        self.publication.lock_irqsave().clone()
+        let guard = self.publication.lock_irqsave();
+        // [COWANCHOR] clone-face bracket (slot-surface expansion): validate
+        // the NsProxy slots before Arc::clone so the inc-side death face
+        // warns first. Warn-only.
+        guard.probe_slots(
+            "NSCLONE",
+            Arc::as_ptr(&*guard) as usize,
+            Arc::strong_count(&*guard),
+        );
+        guard.clone()
     }
 
     pub(crate) fn publish(self, replacement: NsProxy) {
