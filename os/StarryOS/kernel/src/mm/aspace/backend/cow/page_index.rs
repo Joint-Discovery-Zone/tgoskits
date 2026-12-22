@@ -123,6 +123,27 @@ impl CowPageIndexReservation {
 impl Drop for Node {
     fn drop(&mut self) {
         nshist_log(self as *const _ as usize as u64, true); // [PROBE7] free
+        // [PROBE8][SHADOW] P-SHADOW retirement-window check (fix3 建议3): the
+        // unlink -> drain-drop graveyard window is where the NSPROXY x13 family
+        // wild-writes an owner slot; today that write surfaces only when the drop
+        // glue decrements the garbage (Arc drop_slow WRITE 0x1). Comparing the
+        // live owner against the last-legitimate shadow HERE moves the warn ahead
+        // of the drop glue. WARN-ONLY: control flow unchanged.
+        // HARD SKIP: entry:None = absorbed prepared storage whose shadow bytes
+        // are uninitialized garbage; checking it floods false positives.
+        if let Some(entry) = &self.entry {
+            let live = entry.owner_raw();
+            if live != entry.shadow_owner {
+                warn!(
+                    "[SHADOW] MISMATCH node={:#x} key={:#x} phase=retire-drop live_owner={:#x}:{:#x} shadow={:#x}:{:#x}",
+                    self as *const _ as usize,
+                    entry.paddr.as_usize(),
+                    live[0], live[1],
+                    entry.shadow_owner[0], entry.shadow_owner[1]
+                );
+                nshist_dump(self as *const _ as usize); // [PROBE7/8] alloc/free replay
+            }
+        }
     }
 }
 
