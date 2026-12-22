@@ -220,21 +220,25 @@ impl CowPageIndex {
             // [PROBE8][IDXTREE] P-IDX M2: owner-slot pointer-form check (Tier-1).
             // Intercepts the R6 family (entry Arc slot = 0x1) BEFORE the refcount
             // `lock incq` write-through, turning crash forensics into a runtime warn.
-            let owner = unsafe { core::ptr::read((node_addr + OWNER_SLOT_OFF) as *const usize) };
-            // [PROBE8][SHADOW] P-SHADOW shadow-compare: live owner vs last-legitimate shadow.
-            // A foreign owner write that missed the shadow => MISMATCH => nshist_dump conviction.
-            let shadow = unsafe { core::ptr::read((node_addr + SHADOW_SLOT_OFF) as *const usize) };
+            let owner = unsafe { core::ptr::read((node_addr + OWNER_SLOT_OFF) as *const [usize; 2]) };
+            // [PROBE8][SHADOW] P-SHADOW v1.1 (FULL 16B) shadow-compare: live owner vs last-
+            // legitimate shadow. 16B = discriminant word + pointer word (CowPageIndexOwner no
+            // niche). Catches BOTH a pointer-word write AND an `owner+8` discriminant-only flip
+            // (Pending<->Published => drop-glue misclassification => refcount skew => delayed UAF)
+            // that the first-8B view would miss. FOREIGN owner write that missed the shadow
+            // => MISMATCH => nshist_dump conviction.
+            let shadow = unsafe { core::ptr::read((node_addr + SHADOW_SLOT_OFF) as *const [usize; 2]) };
             if shadow != owner {
                 warn!(
-                    "[SHADOW] MISMATCH node={:#x} key={:#x} live_owner={:#x} shadow={:#x}",
-                    node_addr, node.key(), owner, shadow
+                    "[SHADOW] MISMATCH node={:#x} key={:#x} live_owner={:#x}:{:#x} shadow={:#x}:{:#x}",
+                    node_addr, node.key(), owner[0], owner[1], shadow[0], shadow[1]
                 );
                 nshist_dump(node_addr);
             }
-            if owner_check(owner) {
+            if owner_check(owner[0]) {
                 warn!(
                     "[IDXTREE] BAD-ENTRY node={:#x} key={:#x} slot_off={:#x} val={:#x} kind=owner",
-                    node_addr, node.key(), OWNER_SLOT_OFF, owner
+                    node_addr, node.key(), OWNER_SLOT_OFF, owner[0]
                 );
                 warn!(
                     "[IDXTREE] BAD-ENTRY entry-dump d0={:#x} d1={:#x} d2={:#x} d3={:#x}",
@@ -677,7 +681,7 @@ mod tests {
             .exact_mut(page.frame().paddr().as_usize())
             .unwrap()
             .entry_mut()
-            .owner = CowPageIndexOwner::Published(Arc::downgrade(&page));
+            .replace_owner(CowPageIndexOwner::Published(Arc::downgrade(&page)));
     }
 
     fn check_tree(link: &Link, before: Option<usize>, after: Option<usize>) -> (usize, usize) {

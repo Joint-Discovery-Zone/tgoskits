@@ -121,15 +121,25 @@ impl CowPageIndexOwner {
     }
 }
 
+// [PROBE8][SHADOW] owner is 16B (discriminant word + pointer word; CowPageIndexOwner has
+// NO niche: both variants wrap an 8B Arc/Weak ptr sharing the null niche). R6 forensics
+// ("kind=owner val=0x1") confirms first-8B = the Arc pointer word, so +8 = discriminant.
+// If a future Rust layout niche-encodes this to 8B, this assert fails and the 16B shadow
+// must shrink to match.
+const _: () = assert!(core::mem::size_of::<CowPageIndexOwner>() == 16);
+
 struct CowPageIndexEntry {
     paddr: PhysAddr,
     size: usize,
     owner: CowPageIndexOwner,
-    // [PROBE8][SHADOW] P-SHADOW: last-legitimate-write shadow of the owner slot's
-    // raw first-8-bytes. Written ONLY by the legitimate owner write points below (in
-    // the same critical section), never by a foreign cross-domain writer, so a
-    // live-owner != shadow_owner mismatch at a read point proves a non-legitimate write.
-    shadow_owner: usize,
+    // [PROBE8][SHADOW] P-SHADOW v1.1: last-legitimate-write shadow of the owner slot's
+    // FULL raw 16 bytes (discriminant word + pointer word). Shadowing only the first 8B
+    // would let an `owner+8` discriminant pure-write flip Pending<->Published (drop-glue
+    // misclassification => refcount skew => delayed UAF, the 0/1 value family) while
+    // evading the first-8B compare. Written ONLY by the legitimate owner write points
+    // below (same critical section), never by a foreign cross-domain writer, so
+    // live-owner != shadow_owner at a read point proves a non-legitimate write.
+    shadow_owner: [usize; 2],
 }
 
 impl CowPageIndexEntry {
@@ -138,20 +148,20 @@ impl CowPageIndexEntry {
             paddr: page.frame().paddr(),
             size: page.frame().size(),
             owner: CowPageIndexOwner::Pending(page.clone()),
-            shadow_owner: 0,
+            shadow_owner: [0, 0],
         };
         e.shadow_owner = e.owner_raw();
         e
     }
 
-    // [PROBE8][SHADOW] raw first-8-bytes of the owner slot (same read as page_index.rs M2).
-    fn owner_raw(&self) -> usize {
-        unsafe { core::ptr::read(&self.owner as *const CowPageIndexOwner as *const usize) }
+    // [PROBE8][SHADOW] raw full 16 bytes of the owner slot (same read as page_index.rs M2).
+    fn owner_raw(&self) -> [usize; 2] {
+        unsafe { core::ptr::read(&self.owner as *const CowPageIndexOwner as *const [usize; 2]) }
     }
 
     // [PROBE8][SHADOW] legitimate owner write: sync shadow in the same critical section.
     fn replace_owner(&mut self, new: CowPageIndexOwner) -> CowPageIndexOwner {
-        self.shadow_owner = unsafe { core::ptr::read(&new as *const CowPageIndexOwner as *const usize) };
+        self.shadow_owner = unsafe { core::ptr::read(&new as *const CowPageIndexOwner as *const [usize; 2]) };
         core::mem::replace(&mut self.owner, new)
     }
 
@@ -160,7 +170,7 @@ impl CowPageIndexEntry {
             paddr: page.frame().paddr(),
             size: page.frame().size(),
             owner: CowPageIndexOwner::Published(Arc::downgrade(page)),
-            shadow_owner: 0,
+            shadow_owner: [0, 0],
         };
         e.shadow_owner = e.owner_raw();
         e
