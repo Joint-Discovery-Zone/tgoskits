@@ -303,8 +303,8 @@ impl CowPageIndex {
             let link_r = unsafe { core::ptr::read((node_addr + LINK_RIGHT_OFF) as *const usize) };
             if link_check(link_l) || link_check(link_r) {
                 warn!(
-                    "[IDXTREE] BAD node={:#x} key={:#x} slotL={:#x} slotR={:#x} kind=link neigh={:#x} {:#x} {:#x} {:#x} {:#x} {:#x} {:#x}",
-                    node_addr, node.key(), link_l, link_r, d[0], d[1], d[2], d[3], d[4], d[5], d[6]
+                    "[IDXTREE] BAD node={:#x} key={:#x} slotL={:#x} slotR={:#x} kind=link nodedump={:#x} {:#x} {:#x} {:#x} {:#x} {:#x} {:#x} {:#x} {:#x}",
+                    node_addr, node.key(), link_l, link_r, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8]
                 );
                 nshist_dump(node_addr); // [PROBE7] alloc/free history replay
                 return found;
@@ -590,6 +590,29 @@ const SHADOW_SLOT_OFF: usize = core::mem::offset_of!(Node, entry)
 const LINK_LEFT_OFF: usize = core::mem::offset_of!(Node, left);
 const LINK_RIGHT_OFF: usize = core::mem::offset_of!(Node, right);
 
+// [PROBE8][IDXTREE] Layout pins (fix3 anchor audit, lead order 2026-12-22):
+// every offset the M2 checker and the forensic dump assume is pinned at
+// COMPILE time. repr(Rust) may reorder fields and any insertion may grow the
+// entry (the e50b5434d incident: entry 32B->48B silently moved left/right and
+// d[4],d[5] became shadow words) — from now on such drift must break the
+// BUILD, not the anchor. Includes Option<CowPageIndexEntry> niche-transparency:
+// OWNER/SHADOW_SLOT_OFF add bare-entry offsets onto the Option field.
+const _: () = assert!(core::mem::size_of::<CowPageIndexEntry>() == 48);
+const _: () = assert!(core::mem::offset_of!(CowPageIndexEntry, owner) == 0);
+const _: () = assert!(core::mem::offset_of!(CowPageIndexEntry, paddr) == 16);
+const _: () = assert!(core::mem::offset_of!(CowPageIndexEntry, size) == 24);
+const _: () = assert!(core::mem::offset_of!(CowPageIndexEntry, shadow_owner) == 32);
+const _: () = assert!(core::mem::size_of::<Option<CowPageIndexEntry>>() == 48);
+const _: () = assert!(core::mem::size_of::<Node>() == 72);
+const _: () = assert!(core::mem::offset_of!(Node, entry) == 0);
+const _: () = assert!(core::mem::offset_of!(Node, left) == 48);
+const _: () = assert!(core::mem::offset_of!(Node, right) == 56);
+const _: () = assert!(core::mem::offset_of!(Node, height) == 64);
+const _: () = assert!(OWNER_SLOT_OFF == 0);
+const _: () = assert!(SHADOW_SLOT_OFF == 32);
+const _: () = assert!(LINK_LEFT_OFF == 48);
+const _: () = assert!(LINK_RIGHT_OFF == 56);
+
 fn owner_check(val: usize) -> bool {
     if val == 0 { return false; }             // None / zero niche (I6 logged separately)
     if val == usize::MAX { return false; }    // Weak::new() sentinel whitelist (I4)
@@ -608,8 +631,14 @@ fn link_check(raw: usize) -> bool {
             || raw > 0xffff_c000_0000_0000usize)
 }
 
-fn node_dump(node_addr: usize) -> [usize; 7] {
-    let mut out = [0usize; 7];
+// Raw forensic word dump of a Node (warn forensics only, never gates control
+// flow). Extent = the whole node = 9 qwords, kept in-bounds by the
+// size_of::<Node>() == 72 pin below. Word map per the pinned layout:
+// [0..2)=owner(tag,ptr) [2)=paddr [3)=size [4..6)=shadow_owner(tag,ptr)
+// [6)=left [7)=right [8)=height. (Pre-e50b5434d this was 7 words with
+// d[4],d[5]=left,right — the stale map that fed the run-2 misfire.)
+fn node_dump(node_addr: usize) -> [usize; 9] {
+    let mut out = [0usize; 9];
     for (i, slot) in out.iter_mut().enumerate() {
         *slot = unsafe { (node_addr.wrapping_add(i * 8) as *const usize).read() };
     }
@@ -754,6 +783,31 @@ mod tests {
         assert!(left_height.abs_diff(right_height) <= 1);
         assert_eq!(node.height, 1 + left_height.max(right_height));
         (node.height, 1 + left_count + right_count)
+    }
+
+    #[axtest::axtest]
+    fn probe8_owner_word_order_nail() {
+        // [PROBE8][IDXTREE] (tag,ptr) word-order nail (fix3 anchor audit): the
+        // M2 checker treats owner_raw()[0] as the discriminant (legal {0,1}) and
+        // owner_raw()[1] as the pointer word. repr(Rust) enum layout is
+        // unspecified and stable Rust cannot offset_of enum payloads, so nail it
+        // here. A flipped order is LOUD (every legitimate pointer trips
+        // kind=owner-tag -> flood), never silent; this test makes it red in the
+        // suite as well.
+        let page = page(0x9000_0000, 0x1000);
+        let pending = CowPageIndexOwner::Pending(page.clone());
+        let published = CowPageIndexOwner::Published(Arc::downgrade(&page));
+        let rp = unsafe {
+            core::ptr::read(&pending as *const CowPageIndexOwner as *const [usize; 2])
+        };
+        let ru = unsafe {
+            core::ptr::read(&published as *const CowPageIndexOwner as *const [usize; 2])
+        };
+        assert!(rp[0] <= 1, "pending tag word must be small: {:#x}", rp[0]);
+        assert!(ru[0] <= 1, "published tag word must be small: {:#x}", ru[0]);
+        assert_ne!(rp[0], ru[0], "variants must differ in the tag word");
+        assert!(rp[1] > 1, "pending ptr word must be a pointer: {:#x}", rp[1]);
+        assert!(ru[1] > 1, "published ptr word must be a pointer: {:#x}", ru[1]);
     }
 
     #[axtest::axtest]
