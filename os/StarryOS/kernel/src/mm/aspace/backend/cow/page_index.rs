@@ -62,15 +62,17 @@ impl CowPageIndexReservation {
     pub(super) fn try_with_capacity(capacity: usize) -> StarryResult<Self> {
         let prepared = match capacity {
             0 => None,
-            1 => Some(
-                Box::try_new(Node {
+            1 => {
+                let n = Box::try_new(Node {
                     entry: None,
                     left: None,
                     right: None,
                     height: 1,
                 })
-                .map_err(|_| StarryError::NoMemory)?,
-            ),
+                .map_err(|_| StarryError::NoMemory)?;
+                nshist_log(core::ptr::from_ref(&*n) as usize as u64, false); // [PROBE7] alloc
+                Some(n)
+            }
             _ => return Err(StarryError::BadState),
         };
         Ok(Self {
@@ -115,6 +117,12 @@ impl CowPageIndexReservation {
         } else {
             other.retired_owner.take()
         }
+    }
+}
+
+impl Drop for Node {
+    fn drop(&mut self) {
+        nshist_log(self as *const _ as usize as u64, true); // [PROBE7] free
     }
 }
 
@@ -207,6 +215,16 @@ impl CowPageIndex {
         let mut link = self.root.as_deref();
         let mut found = None;
         while let Some(node) = link {
+            let node_addr = node as *const Node as usize;
+            let d = node_dump(node_addr);
+            if link_check(d[4]) || link_check(d[5]) {
+                warn!(
+                    "[IDXTREE] BAD node={:#x} key={:#x} slotL={:#x} slotR={:#x} neigh={:#x} {:#x} {:#x} {:#x} {:#x} {:#x} {:#x}",
+                    node_addr, node.key(), d[4], d[5], d[0], d[1], d[2], d[3], d[4], d[5], d[6]
+                );
+                nshist_dump(node_addr); // [PROBE7] alloc/free history replay
+                return found;
+            }
             if node.key() >= key {
                 found = Some(node);
                 link = node.left.as_deref();
@@ -415,6 +433,75 @@ impl CowPageIndex {
         retired.retire(self.remove(key).expect("pending COW node was validated"));
         Ok(retired)
     }
+}
+
+
+// [PROBE7] Node heap alloc/free history ring (lock-free, irq-safe) per COW-RETIRE-SEMANTICS-AUDIT.md §5:
+// on an [IDXTREE] BAD hit, dump matching history to discriminate cross-domain stale-&mut UAF write
+// (bad node addr was freed then reused by another domain) vs wild-self write (node still alive).
+#[allow(dead_code)]
+const NSHIST_SZ: usize = 256;
+static NSHIST_ADDR: [core::sync::atomic::AtomicU64; NSHIST_SZ] = [const { core::sync::atomic::AtomicU64::new(0) }; NSHIST_SZ];
+static NSHIST_SEQ: [core::sync::atomic::AtomicU64; NSHIST_SZ] = [const { core::sync::atomic::AtomicU64::new(0) }; NSHIST_SZ];
+static NSHIST_IDX: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+#[inline]
+fn nshist_log(addr: u64, kind_free: bool) {
+    use core::sync::atomic::Ordering::Relaxed;
+    let i = NSHIST_IDX.fetch_add(1, Relaxed) % NSHIST_SZ;
+    static SEQ: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(2);
+    let seq = SEQ.fetch_add(2, Relaxed) | if kind_free { 1 } else { 0 };
+    NSHIST_ADDR[i].store(addr, Relaxed);
+    NSHIST_SEQ[i].store(seq, Relaxed);
+}
+
+// [PROBE7] dump ring entries matching the inspected node (same addr or same 4K page window) + last events.
+#[cold]
+#[inline(never)]
+fn nshist_dump(node: usize) {
+    use core::sync::atomic::Ordering::Relaxed;
+    warn!("[IDXTREE] HIST-DUMP node={:#x} (seq kind: 0=alloc 1=free):", node);
+    let mut shown = 0usize;
+    let idx = NSHIST_IDX.load(Relaxed);
+    for k in 0..NSHIST_SZ {
+        let i = (idx + NSHIST_SZ - 1 - k) % NSHIST_SZ;
+        let a = NSHIST_ADDR[i].load(Relaxed);
+        if a == 0 {
+            continue;
+        }
+        let sq = NSHIST_SEQ[i].load(Relaxed);
+        if a == node as u64 || (a & !0xfff) == ((node as u64) & !0xfff) {
+            warn!("[IDXTREE] HIST-MATCH seq={} kind={} addr={:#x}", sq >> 1, sq & 1, a);
+            shown += 1;
+        }
+    }
+    if shown == 0 {
+        warn!("[IDXTREE] HIST-MATCH none for {:#x}", node);
+    }
+    warn!("[IDXTREE] HIST-TAIL last 8:");
+    for k in 0..8.min(NSHIST_SZ) {
+        let i = (idx + NSHIST_SZ - 1 - k) % NSHIST_SZ;
+        let a = NSHIST_ADDR[i].load(Relaxed);
+        let sq = NSHIST_SEQ[i].load(Relaxed);
+        if a != 0 {
+            warn!("[IDXTREE] HIST-T seq={} kind={} addr={:#x}", sq >> 1, sq & 1, a);
+        }
+    }
+}
+
+fn link_check(raw: usize) -> bool {
+    raw != 0
+        && ((raw & 7) != 0
+            || raw < 0xffff_8000_0000_0000usize
+            || raw > 0xffff_c000_0000_0000usize)
+}
+
+fn node_dump(node_addr: usize) -> [usize; 7] {
+    let mut out = [0usize; 7];
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = unsafe { (node_addr.wrapping_add(i * 8) as *const usize).read() };
+    }
+    out
 }
 
 fn height(link: &Link) -> usize {
