@@ -256,10 +256,32 @@ impl CowPageIndex {
                 );
                 nshist_dump(node_addr);
             }
-            if owner_check(owner[0]) {
+            // [PROBE8][IDXTREE] P-IDX M2 anchor fix (post-0707cbb96 16B owner): the
+            // owner slot is (discriminant word, pointer word) — owner[0] is a TAG in
+            // {0=Pending, 1=Published}, NOT a pointer. The pre-16B form check on
+            // owner[0] flagged the legal discriminant 1 on every Published entry
+            // (fix3_r01..r12 first run VOIDED: 10k-17k BAD-ENTRY/round val==0x1 with
+            // [SHADOW] MISMATCH==0 => value equals last-legitimate shadow => probe
+            // anchor defect per PROBE8-DESIGN 5.2 误报复核, not corruption). The form
+            // check now targets the POINTER word owner[1] (R6-family 0x1/0x10 garbage
+            // lands there); the tag word is checked only against its legal domain, and
+            // in-band tag flips (Pending<->Published) remain P-SHADOW's job.
+            if owner[0] > 1 {
                 warn!(
-                    "[IDXTREE] BAD-ENTRY node={:#x} key={:#x} slot_off={:#x} val={:#x} kind=owner",
+                    "[IDXTREE] BAD-ENTRY node={:#x} key={:#x} slot_off={:#x} val={:#x} kind=owner-tag",
                     node_addr, node.key(), OWNER_SLOT_OFF, owner[0]
+                );
+                warn!(
+                    "[IDXTREE] BAD-ENTRY entry-dump d0={:#x} d1={:#x} d2={:#x} d3={:#x}",
+                    d[0], d[1], d[2], d[3]
+                );
+                nshist_dump(node_addr); // [PROBE7/8] alloc/free history replay
+                return found;
+            }
+            if owner_check(owner[1]) {
+                warn!(
+                    "[IDXTREE] BAD-ENTRY node={:#x} key={:#x} slot_off={:#x} val={:#x} kind=owner-ptr",
+                    node_addr, node.key(), OWNER_SLOT_OFF + 8, owner[1]
                 );
                 warn!(
                     "[IDXTREE] BAD-ENTRY entry-dump d0={:#x} d1={:#x} d2={:#x} d3={:#x}",
@@ -545,7 +567,8 @@ const OWNER_SLOT_OFF: usize =
 // true = BAD. Flags ONLY unambiguous corruption of a pointer word; never derefs
 // the suspect value (R-e). Legit forms pass: kernel-heap Arc/Weak ptr, the
 // Weak::new() sentinel (usize::MAX, I4), and the 0/None niche. Integer slots
-// (paddr/size/height/tag) are never checked (PROBE8-DESIGN guardrail #2).
+// (paddr/size/height) are never checked (PROBE8-DESIGN guardrail #2); the owner
+// tag word is domain-checked (>1 = BAD) at the call site, not form-checked here.
 // [PROBE8][SHADOW] shadow slot offset (compiled-time anchored, beside owner).
 const SHADOW_SLOT_OFF: usize = core::mem::offset_of!(Node, entry)
     + core::mem::offset_of!(CowPageIndexEntry, shadow_owner);
