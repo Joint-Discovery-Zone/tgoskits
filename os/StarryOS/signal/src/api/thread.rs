@@ -11,6 +11,7 @@ use ax_runtime::task::sync::RawSpinLock;
 use starry_vm::{VmIo, VmMutPtr, VmPtr};
 
 use super::ProcessSignalManager;
+use super::process::slothandle_slot;
 use crate::{
     DefaultSignalAction, PendingSignals, SignalAction, SignalActionFlags, SignalDisposition,
     SignalInfo, SignalOSAction, SignalResult, SignalSet, SignalStack, Signo, arch::UContext,
@@ -149,6 +150,10 @@ impl ThreadSignalManager {
     /// Dequeues a signal from the thread's pending signals.
     #[must_use]
     pub fn dequeue_signal(&self, mask: &SignalSet) -> Option<SignalInfo> {
+        // [PROBE8][SLOTHANDLE] S3: validate proc handle before the process-queue deref.
+        if !slothandle_slot("proc", Arc::as_ptr(&self.proc) as usize) {
+            return self.pending.lock_irqsave().dequeue_signal(mask);
+        }
         self.pending
             .lock_irqsave()
             .dequeue_signal(mask)
@@ -168,11 +173,15 @@ impl ThreadSignalManager {
     /// lowest-numbered ordering, matching Linux where `dequeue_synchronous_signal`
     /// is never called from the sigwait dequeue.
     fn dequeue_deliverable(&self, mask: &SignalSet) -> Option<SignalInfo> {
+        // [PROBE8][SLOTHANDLE] S3: validate proc handle before process-queue derefs.
+        let proc_ok = slothandle_slot("proc", Arc::as_ptr(&self.proc) as usize);
         if let Some(sig) = self.pending.lock_irqsave().dequeue_synchronous_signal(mask) {
             return Some(sig);
         }
-        if let Some(sig) = self.proc.dequeue_synchronous_signal(mask) {
-            return Some(sig);
+        if proc_ok {
+            if let Some(sig) = self.proc.dequeue_synchronous_signal(mask) {
+                return Some(sig);
+            }
         }
         if let Some(sig) = self.pending.lock_irqsave().dequeue_signal(mask) {
             return Some(sig);
@@ -180,7 +189,7 @@ impl ThreadSignalManager {
         // The thread-level queue is now drained; mirror the fast-path bookkeeping
         // before falling back to the shared process-level queue.
         self.possibly_has_signal.store(false, Ordering::Release);
-        self.proc.dequeue_signal(mask)
+        if proc_ok { self.proc.dequeue_signal(mask) } else { None }
     }
 
     pub fn process(&self) -> &Arc<ProcessSignalManager> {
@@ -448,6 +457,11 @@ impl ThreadSignalManager {
         F: FnMut(&mut UserContext, &SignalInfo, bool),
         C: FnMut() -> crate::arch::SignalFpState,
     {
+        // [PROBE8][SLOTHANDLE] S1: validate the process-level handle before any
+        // `self.proc.*` deref (H6). Dominant R28/R30 crash site (VA:0x1).
+        if !slothandle_slot("proc", Arc::as_ptr(&self.proc) as usize) {
+            return None; // bail: do not deref the corrupt proc Arc.
+        }
         let blocked = self.blocked.lock_irqsave();
         let mask = !*blocked;
         let restore_blocked = restore_blocked.unwrap_or_else(|| *blocked);

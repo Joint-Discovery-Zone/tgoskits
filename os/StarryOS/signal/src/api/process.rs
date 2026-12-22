@@ -73,6 +73,42 @@ pub struct ProcessSignalManager {
     pub(crate) possibly_has_signal: AtomicBool,
 }
 
+/// [PROBE8][SLOTHANDLE] Pointer-layout invariant check for a kernel handle slot,
+/// run BEFORE the slot is dereferenced (PROBE8-DESIGN 9.2, H6 deref-gate). `raw`
+/// is the address a subsequent deref would touch (Arc::as_ptr/Weak::as_ptr),
+/// read WITHOUT dereferencing the suspect value. Returns true if it may be deref'd.
+///
+/// Invariants: H1 8-aligned; H2 kernel-heap domain
+/// 0xffff_8000_0000_0000..0xffff_c000_0000_0000; H3 small-int (0x1) rejected;
+/// H4 user mmap-segment 0x4000_0000..0x8000_0000 flagged BAD-USERVAL (R30/R19).
+/// Never dereferences `raw`: a BAD value bails out, it is not chased (no self-#PF).
+#[inline]
+pub(crate) fn slothandle_slot(slot: &str, raw: usize) -> bool {
+    const DOM_LO: usize = 0xffff_8000_0000_0000;
+    const DOM_HI: usize = 0xffff_c000_0000_0000;
+    const USR_LO: usize = 0x4000_0000;
+    const USR_HI: usize = 0x8000_0000;
+    if (USR_LO..USR_HI).contains(&raw) {
+        log::warn!("[SLOTHANDLE] BAD-USERVAL slot={} raw={:#x}", slot, raw);
+        return false;
+    }
+    if raw == 0 {
+        log::warn!("[SLOTHANDLE] BAD slot={} raw={:#x} (null)", slot, raw);
+        return false;
+    }
+    let aligned = (raw & 7) == 0;
+    let indom = (DOM_LO..DOM_HI).contains(&raw);
+    if raw < 0x1000 {
+        log::warn!("[SLOTHANDLE] BAD slot={} raw={:#x} (small-int)", slot, raw);
+        return false;
+    }
+    if !aligned || !indom {
+        log::warn!("[SLOTHANDLE] BAD slot={} raw={:#x} (aligned={} indom={})", slot, raw, aligned, indom);
+        return false;
+    }
+    true
+}
+
 impl ProcessSignalManager {
     /// Creates a new process signal manager.
     pub fn new(
@@ -121,7 +157,13 @@ impl ProcessSignalManager {
     /// callers can freely lock the returned inner mutex without blocking
     /// concurrent `execve` swap.
     pub fn actions(&self) -> Arc<RawSpinLock<SignalActions>> {
-        self.actions_slot.lock_irqsave().clone()
+        let guard = self.actions_slot.lock_irqsave();
+        // [PROBE8][SLOTHANDLE] S2: validate inner Arc pointee BEFORE clone (H6 gate).
+        if !slothandle_slot("actions_slot", Arc::as_ptr(&*guard) as usize) {
+            drop(guard);
+            return Arc::new(RawSpinLock::new(SignalActions::default()));
+        }
+        guard.clone()
     }
 
     pub(crate) fn register_child(
@@ -195,6 +237,10 @@ impl ProcessSignalManager {
     pub(super) fn unregister_child(&self, identity: *const ThreadSignalManager) {
         let removed = {
             let mut children = self.children.lock();
+            // [PROBE8][SLOTHANDLE] S4: form-only Weak slot check (H5: no strong deref).
+            for (_, child) in children.iter() {
+                slothandle_slot("children.weak", Weak::as_ptr(child) as usize);
+            }
             children
                 .iter()
                 // Exec may replace the TID. The caller's Weak or the Arc
