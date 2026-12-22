@@ -217,6 +217,22 @@ impl CowPageIndex {
         while let Some(node) = link {
             let node_addr = node as *const Node as usize;
             let d = node_dump(node_addr);
+            // [PROBE8][IDXTREE] P-IDX M2: owner-slot pointer-form check (Tier-1).
+            // Intercepts the R6 family (entry Arc slot = 0x1) BEFORE the refcount
+            // `lock incq` write-through, turning crash forensics into a runtime warn.
+            let owner = unsafe { core::ptr::read((node_addr + OWNER_SLOT_OFF) as *const usize) };
+            if owner_check(owner) {
+                warn!(
+                    "[IDXTREE] BAD-ENTRY node={:#x} key={:#x} slot_off={:#x} val={:#x} kind=owner",
+                    node_addr, node.key(), OWNER_SLOT_OFF, owner
+                );
+                warn!(
+                    "[IDXTREE] BAD-ENTRY entry-dump d0={:#x} d1={:#x} d2={:#x} d3={:#x}",
+                    d[0], d[1], d[2], d[3]
+                );
+                nshist_dump(node_addr); // [PROBE7/8] alloc/free history replay
+                return found;
+            }
             if link_check(d[4]) || link_check(d[5]) {
                 warn!(
                     "[IDXTREE] BAD node={:#x} key={:#x} slotL={:#x} slotR={:#x} neigh={:#x} {:#x} {:#x} {:#x} {:#x} {:#x} {:#x}",
@@ -487,6 +503,27 @@ fn nshist_dump(node: usize) {
             warn!("[IDXTREE] HIST-T seq={} kind={} addr={:#x}", sq >> 1, sq & 1, a);
         }
     }
+}
+
+// [PROBE8][IDXTREE] P-IDX: entry.owner pointer-form check (I1/I2/I3/I4, Tier-1).
+// Owner word offset anchored at COMPILE time (PROBE8-DESIGN 1.1: forbid cell
+// counting) = offset_of!(Node, entry) + offset_of!(CowPageIndexEntry, owner).
+const OWNER_SLOT_OFF: usize =
+    core::mem::offset_of!(Node, entry) + core::mem::offset_of!(CowPageIndexEntry, owner);
+
+// true = BAD. Flags ONLY unambiguous corruption of a pointer word; never derefs
+// the suspect value (R-e). Legit forms pass: kernel-heap Arc/Weak ptr, the
+// Weak::new() sentinel (usize::MAX, I4), and the 0/None niche. Integer slots
+// (paddr/size/height/tag) are never checked (PROBE8-DESIGN guardrail #2).
+fn owner_check(val: usize) -> bool {
+    if val == 0 { return false; }             // None / zero niche (I6 logged separately)
+    if val == usize::MAX { return false; }    // Weak::new() sentinel whitelist (I4)
+    if val < 0x1000 { return true; }           // small-int 0x1/0x10 -> R6 family (I3)
+    if (val & 7) != 0 { return true; }         // misaligned non-null (I1)
+    if val < 0xffff_8000_0000_0000usize || val >= 0xffff_c000_0000_0000usize {
+        return true;                           // out-of-kernel-heap domain (I2)
+    }
+    false
 }
 
 fn link_check(raw: usize) -> bool {
