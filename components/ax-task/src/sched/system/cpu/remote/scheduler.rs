@@ -567,7 +567,7 @@ impl CpuRemote {
             .restore_claimed_park_preemption(request);
     }
 
-    pub(crate) fn prepare_idle_wait(&self) -> bool {
+    pub(crate) fn prepare_idle_wait(&self) -> crate::sched::system::cpu::remote::IdleWaitDecision {
         let previous = self
             .scheduler_request
             .request
@@ -583,7 +583,11 @@ impl CpuRemote {
         if !may_wait {
             self.finish_idle_wait();
         }
-        may_wait
+        // Dev (storm-reap): the recovery-halt decision is made here, where the
+        // blocking causes are still visible; the idle loop only acts on it.
+        // Counters stay the mm-ab idle_telemetry ones, extended, not replaced.
+        let force_halt = crate::runtime::idle_telemetry::record_spin(may_wait, req, resched);
+        crate::sched::system::cpu::remote::IdleWaitDecision { may_wait, force_halt }
     }
 
     pub(crate) fn finish_idle_wait(&self) {

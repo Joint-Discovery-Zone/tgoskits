@@ -13,6 +13,11 @@ static BLOCK_RESCHED: AtomicU64 = AtomicU64::new(0);
 static BLOCK_REMOTE: AtomicU64 = AtomicU64::new(0);
 static BLOCK_QUEUE: AtomicU64 = AtomicU64::new(0);
 static NEXT_REPORT: AtomicU64 = AtomicU64::new(1 << 20);
+static SPIN_STREAK: AtomicU64 = AtomicU64::new(0);
+static FORCED_HALTS: AtomicU64 = AtomicU64::new(0);
+
+/// Consecutive blocked idle iterations before one forced recovery halt.
+const FORCED_HALT_SPIN_STREAK: u64 = 1024;
 
 /// Reads the timestamp counter (0 on non-x86_64).
 pub fn rdtsc() -> u64 {
@@ -27,7 +32,7 @@ pub fn rdtsc() -> u64 {
 fn report() {
     let wfi = WFI.load(Ordering::Relaxed);
     log::info!(
-        "idletelemetry: iters={} may_wait={} wfi={} wfi_avg_cyc={} blocked(req,resched,remote,queue)=({},{},{},{})",
+        "idletelemetry: iters={} may_wait={} wfi={} wfi_avg_cyc={} blocked(req,resched,remote,queue)=({},{},{},{}) forced_halt={}",
         ITERS.load(Ordering::Relaxed),
         MAY_WAIT.load(Ordering::Relaxed),
         wfi,
@@ -36,6 +41,7 @@ fn report() {
         BLOCK_RESCHED.load(Ordering::Relaxed),
         BLOCK_REMOTE.load(Ordering::Relaxed),
         BLOCK_QUEUE.load(Ordering::Relaxed),
+        FORCED_HALTS.load(Ordering::Relaxed),
     );
 }
 
@@ -75,4 +81,31 @@ pub fn count_block(req: bool, resched: bool, remote: bool, queue: bool) {
     if queue {
         BLOCK_QUEUE.fetch_add(1, Ordering::Relaxed);
     }
+}
+
+/// Tracks consecutive blocked idle iterations and reports whether the idle
+/// loop should take one forced recovery halt now.
+///
+/// Sticky `req`/`resched` never force a halt: they promise immediate runnable
+/// work. A sticky `remote`/`queued` spin finds no pickable work, so one
+/// sti;hlt beats burning the vCPU: the polling bit is already cleared at that
+/// point, so wakers ring the physical doorbell and no wakeup can be lost,
+/// while a timer tick re-drives local pulls.
+pub fn record_spin(may_wait: bool, req: bool, resched: bool) -> bool {
+    if may_wait {
+        SPIN_STREAK.store(0, Ordering::Relaxed);
+        return false;
+    }
+    let streak = SPIN_STREAK.fetch_add(1, Ordering::Relaxed) + 1;
+    let force = streak >= FORCED_HALT_SPIN_STREAK && !req && !resched;
+    if force {
+        SPIN_STREAK.store(0, Ordering::Relaxed);
+    }
+    force
+}
+
+/// Counts one forced recovery halt of `cyc` timestamp-counter ticks.
+pub fn count_forced_halt(cyc: u64) {
+    let _ = cyc;
+    FORCED_HALTS.fetch_add(1, Ordering::Relaxed);
 }
