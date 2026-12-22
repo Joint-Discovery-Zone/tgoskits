@@ -255,6 +255,18 @@ impl WaitQueue {
         self.notify_one_with_intent(WakeIntent::Normal)
     }
 
+    /// Like [`Self::notify_one`], but surfaces an unavailable requeue to the
+    /// producer so a one-shot notification can retry or arm a fallback
+    /// instead of silently stranding the requeued waiter.
+    pub fn notify_one_outcome(&self) -> NotifyOneOutcome {
+        assert_task_context_notification();
+        if !self.may_have_active_wait_attempts() {
+            return NotifyOneOutcome::Empty;
+        }
+        let _preempt = PreemptScope::enter();
+        self.notify_one_preempt_disabled(WakeIntent::Normal)
+    }
+
     /// Selects one waiter with Linux `WF_SYNC` scheduling intent.
     ///
     /// The selected waiter becomes runnable immediately. The hint only tells
@@ -270,10 +282,14 @@ impl WaitQueue {
             return false;
         }
         let _preempt = PreemptScope::enter();
-        self.notify_one_preempt_disabled(intent)
+        matches!(
+            self.notify_one_preempt_disabled(intent),
+            NotifyOneOutcome::Delivered
+        )
     }
 
-    fn notify_one_preempt_disabled(&self, intent: WakeIntent) -> bool {
+    fn notify_one_preempt_disabled(&self, intent: WakeIntent) -> NotifyOneOutcome {
+        let mut unavailable_requeued = false;
         let (notification_generation, mut selected) = {
             let mut waiters = self.waiters.lock();
             let previous_generation = self
@@ -288,7 +304,14 @@ impl WaitQueue {
         };
         loop {
             let Some(claim_owner) = selected else {
-                return false;
+                // Dev (storm-reap): an unavailable requeue is not "queue
+                // empty"; surface it so a one-shot producer can retry or arm
+                // its own fallback (PARKGEN-REAP-ANALYSIS.md 2.4).
+                return if unavailable_requeued {
+                    NotifyOneOutcome::RequeuedUnavailable
+                } else {
+                    NotifyOneOutcome::Empty
+                };
             };
 
             let delivery = claim_owner
@@ -311,7 +334,7 @@ impl WaitQueue {
                             .expect("located delivered waiter must remain present");
                         assert_eq!(waiter.wake.deactivate(), WaiterRemoval::Delivered);
                     }
-                    return true;
+                    return NotifyOneOutcome::Delivered;
                 }
                 WaitWakeDelivery::Cancelled | WaitWakeDelivery::Exited => {
                     if let Some(index) = index {
@@ -322,6 +345,7 @@ impl WaitQueue {
                     }
                 }
                 WaitWakeDelivery::Unavailable => {
+                    unavailable_requeued = true;
                     if let Some(index) = index {
                         waiters[index].requeue_after_unavailable();
                     }
@@ -342,7 +366,10 @@ impl WaitQueue {
             return;
         }
         let _preempt = PreemptScope::enter();
-        while self.notify_one_preempt_disabled(WakeIntent::Normal) {}
+        while matches!(
+            self.notify_one_preempt_disabled(WakeIntent::Normal),
+            NotifyOneOutcome::Delivered
+        ) {}
     }
 
     fn wait_once(&self, deadline: Option<MonotonicDeadline>) -> Result<WaitOutcome, TaskError> {
@@ -651,6 +678,19 @@ fn select_waiter(
     waiters
         .iter_mut()
         .find_map(|waiter| waiter.select(notification_generation))
+}
+
+/// Outcome of one single-waiter notification attempt.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NotifyOneOutcome {
+    /// One waiter was selected and its wake was delivered.
+    Delivered,
+    /// No waiter was queued, or every queue entry was stale.
+    Empty,
+    /// The selected waiter could not be placed on any target CPU and was
+    /// requeued. Previously folded into `false`, which a one-shot producer
+    /// reads as "queue empty", stranding the waiter until its deadline.
+    RequeuedUnavailable,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
