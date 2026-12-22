@@ -11,7 +11,7 @@
 2. **家族统一**：VA:0x1 READ（lower_bound 遍历）/ VA:0x1 WRITE（`lock incq (%rax)` 计数路径）/ VA:0x10 READ（cow.rs:1151（修复前快照，现 prepare_cow_fault_inner @ :1180） 本命签名）= **同一 corruption 域：小整数落入指针槽**；nsproxy panic-A（NsProxy::drop_slow Arc=0x1）= 同域受害者而非独立 bug；user.rs:76（bind InvalidHandle）零命中独立。
 3. **写者判罪（机制级定罪、写点未点名）**（COW-RETIRE-SEMANTICS-AUDIT.md，与 FORENSICS §13-2 一致）：退役链双释放（Box 唯一所有权）与漏卫均不可行；**唯一可行写者类=跨域 stale &mut UAF 野写**（候选①），与 UAF-after-retirement 主线互证。域内静态排除完毕，**具体写点未点名**；运行时定罪待 probe7/堆打桩（候选① 高度可信）。
 4. **修复**：fault 侧先 clone `CachedPageBacking`（含 `Arc<CachedPageFrame>`）再 copy，裸引用不跨退役窗口（三补丁）；x86_64 `drop_slow` protection 强访问段用 `Arc::into_raw→clone→from_raw` 原子保活（对齐 riscv/arm64 已有防御 3d663bc88）。**疗效口径收窄（CONSISTENCY-REVIEW/lead 拍板）**：fix 仅对 VA:0x10 purge/fault 侧族+clone 侧声明疗效；域写者（跨域 UAF 野写）未定罪=残余单解释（§5.5）。
-5. **验证**：phase-1（12 轮）fix 后 5/5 零 panic 零 [IDXTREE]（基线 fix 前 2/7 HIT——fix-R1..R7 七轮 2 HIT，与 :92「2/7（33%）」同口径；旧「2/6」系笔误已改齐）；kernel_tests 回归 monkey/churn/cross ×3 全 PASS（SIGILL=0）；T3 bash `&+wait`（确定性用户态 NULL 解引用旧账：bgpids 表未分配即使用，见 BGPIDS-UAF-ANALYSIS.md）冷启对照 99/100×2，失败模式零变化=非补丁回归。phase-2（32 轮配置）补样本中；**fix2-R6/R10/R11/R15/R19 残余单如实记破**（同域——R6/R10 同址 Site A refcount 写穿、R11/R15 同址 Site B 写穿 rcx=0x1、R19 读穿 Node.height@+0x30，四写一读，值全为 0x1 族；「fork200+mixed 各≥10 轮零 panic」全局目标不成立，见 §5.5）【见 §5】。
+5. **验证**：phase-1（12 轮）fix 后 5/5 零 panic 零 [IDXTREE]（基线 fix 前 2/7 HIT——fix-R1..R7 七轮 2 HIT，与 :92「2/7（33%）」同口径；旧「2/6」系笔误已改齐）；kernel_tests 回归 monkey/churn/cross ×3 全 PASS（SIGILL=0）；T3 bash `&+wait`（确定性用户态 NULL 解引用旧账：bgpids 表未分配即使用，见 BGPIDS-UAF-ANALYSIS.md）冷启对照 99/100×2，失败模式零变化=非补丁回归。phase-2（32 轮）收案：**8 panic/32 轮（25%）：fix2-R6/R10/R11/R15/R18/R19/R28/R30**（fork200 3/16、mixed 5/16；per-variant 判定点均达 10 轮：fork200 3/10、mixed 3/10 HIT）——全部残余单反汇编统一到**同一机器级形态**：+0x20 Arc 槽/AVL Node 指针槽被写小整数 0x1，lock inc/dec（rcs::arc clone/drop）或 Node.height@+0x30/枚举判别读撞毒槽（§5.5 家族表）。「fork200+mixed 各≥10 轮零 panic」全局目标不成立，如实记破（见 §5.5）【见 §5】。
 
 ---
 
@@ -22,6 +22,7 @@
 - **作废序列 = 「soak B」**：08:17:49 被误启的第二个实例（与 A 并发抢串口 4444），其 `/tmp/soak_fix_r.log` 中 R1 HIT 08:18:35、R2 storm=456、R4 storm=612 等读数=并发串口流交叉污染，**全部作废**，不进入任何结论。该实例已死，输出已清理。
 - **可信边界**：phase-1 判定表（§5.1）全部取自 A；SOAK-R5 反汇编现场内部自洽，有效：fix_r05_fork200.log.sig≈146B（全寄存器 TrapFrame 原件在 fix_r05_fork200.log 内嵌段，随 .log 归档；勘误：旧记 1.8MB 有误）。SOAK-R5/R6 现场留档勿覆盖：fix_r05_fork200.log（13.5MB）/fix_r06_mixed.log **仍在原名未改**，phase-1 证据另存 `*.baseline.*` 命名副本保护（fix_r01_r04_merged.baseline.log/.sig、fix_r05_fork200.baseline.log/.sig），phase-2 归档独立命名 fix2_* 不撞名（勘误：旧记「已改名 fix2_* 保护」与现状不符）。
 - phase-2 归档命名 `fix2_rNN_<variant>.log`（soak_fix.py:77 改名防覆盖 phase-1 证据）；状态日志 `/tmp/soak_fix_results_p2.log`。
+- **勘误（R18 漏计事故，2026-12-22）**：fix2-R18（mixed，14:45:23 UTC HIT）曾被批报误记「双零」（tail 截断拿 storm 行冒充结论）并流入 lead 初版统计（7/32）；收案对账全账后更正为 **8/32**（本文件 §5.2 表为准）。教训固化：HIT/双零判定必须读到 `ROUND NN HIT/timeout` 结果行本体，不得由前序行推断。
 
 ### 1.2 测量条件差异标注
 - T3 历史基线 90/100 = patch2 内核（7dda34bf）、不同轮次、旧测量条件；本轮 100/100（压测残留 guest）与 99/100×2（冷启对照）均标注测量条件。
@@ -92,7 +93,44 @@
 - fix 前基线 2/7 HIT（R5/R6，33% 轮级命中）；fix 后 **5/5 双零**（无 panic 且无 [IDXTREE] 截获=真干净）。疗效「初步显著」。
 
 ### 5.2 phase-2（fix2_r*，max_rounds=32，补足各 ≥10 轮 fix 后）
-【判定时刻回填：轮次表 + 统计】
+【回填完成 2026-12-22】32 轮完整表（UTC 时戳；storm=guest PDDROP 计数差；「双零」=无 panic 且无 [IDXTREE]BAD）：
+
+| R | 变体 | storm | 结果 | 签名（RIP/VA/模式） | 证据文件 |
+|---|------|-------|------|---------------------|----------|
+| 1 | fork200 | 587 | 双零 | — | fix2_r01_fork200.log |
+| 2 | mixed | 654 | 双零 | — | fix2_r02_mixed.log |
+| 3 | fork200 | 595 | 双零 | — | fix2_r03_fork200.log |
+| 4 | mixed | 571 | 双零 | — | fix2_r04_mixed.log |
+| 5 | fork200 | 517 | 双零 | — | fix2_r05_fork200.log |
+| 6 | mixed | 558 | **HIT** 11:58:40 | 0xffffffff808f92fd / VA:0x1 / WRITE | fix2_r06_mixed.log |
+| 7 | fork200 | 597 | 双零 | — | fix2_r07_fork200.log |
+| 8 | mixed | 561 | 双零 | — | fix2_r08_mixed.log |
+| 9 | fork200 | 562 | 双零 | — | fix2_r09_fork200.log |
+| 10 | mixed | 549 | **HIT** 12:52:26 | 0xffffffff808f92fd / VA:0x1 / WRITE | fix2_r10_mixed.log |
+| 11 | fork200 | 626 | **HIT** 13:04:48 | 0xffffffff8079fd8e / VA:0x1 / WRITE | fix2_r11_fork200.log |
+| 12 | mixed | 608 | 双零 | — | fix2_r12_mixed.log |
+| 13 | fork200 | 531 | 双零 | — | fix2_r13_fork200.log |
+| 14 | mixed | 534 | 双零 | — | fix2_r14_mixed.log |
+| 15 | fork200 | 534 | **HIT** 14:04:57 | 0xffffffff8079fd8e / VA:0x1 / WRITE | fix2_r15_fork200.log |
+| 16 | mixed | 600 | 双零 | — | fix2_r16_mixed.log |
+| 17 | fork200 | 586 | 双零 | — | fix2_r17_fork200.log |
+| 18 | mixed | 571 | **HIT** 14:45:23 | 0xffffffff80793f54 / VA:0x1 / WRITE | fix2_r18_mixed.log |
+| 19 | fork200 | 552 | **HIT** 14:55:24 | 0xffffffff8078f4e3 / VA:0x31 / READ | fix2_r19_fork200.log |
+| 20 | mixed | 560 | 双零 | — | fix2_r20_mixed.log |
+| 21 | fork200 | 608 | 双零 | — | fix2_r21_fork200.log |
+| 22 | mixed | 573 | 双零 | — | fix2_r22_mixed.log |
+| 23 | fork200 | 506 | 双零 | — | fix2_r23_fork200.log |
+| 24 | mixed | 576 | 双零 | — | fix2_r24_mixed.log |
+| 25 | fork200 | 557 | 双零 | — | fix2_r25_fork200.log |
+| 26 | mixed | 569 | 双零 | — | fix2_r26_mixed.log |
+| 27 | fork200 | 568 | 双零 | — | fix2_r27_fork200.log |
+| 28 | mixed | 627 | **HIT** 17:19:11 | 0xffffffff806f53b3 / VA:0x1 / WRITE | fix2_r28_mixed.log |
+| 29 | fork200 | 619 | 双零 | — | fix2_r29_fork200.log |
+| 30 | mixed | 600 | **HIT** 17:50:16 | 0xffffffff807a06a0 / VA:0x1 / READ | fix2_r30_mixed.log |
+| 31 | fork200 | 687 | 双零 | — | fix2_r31_fork200.log |
+| 32 | mixed | 537 | 双零 | — | fix2_r32_mixed.log |
+
+**统计定稿**：8 HIT / 32 轮（25.0%）；fork200 **3/16**（R11/R15/R19，18.8%）、mixed **5/16**（R6/R10/R18/R28/R30，31.3%）。per-variant 判定点（各 ≥10 轮）在 R20 处均已达成：fork200 首 10 轮 3 HIT、mixed 首 10 轮 3 HIT。**判定点结论：「fix 后 fork200+mixed 各 ≥10 轮零 panic」不成立**；窄疗效口径（fix 只对 VA:0x10 purge/fault 侧族+clone 侧声明疗效，不覆盖未定罪野写者）与数据自洽。storm 506-687 全程同量级，排除「压测变弱」解释。**显式 fork200 200×200 补跑（fix2_r33，2026-12-22 04:48-04:53 UTC）：全绿**——200 轮×200 子进程完整跑完（`round=50/100/150/200 ok → R33_DONE_0`），撕裂槽检测（子进程双 32 位半字互证）零撕裂、零 panic、退出码 0（fix2_r33_fork200_200x200.log/.sig；勘误：首次单行 echo 上传被 tty 续行态吞掉致 `/tmp/fork200.c` 未落地、`not found` 退出 127，该次作废重跑，分块上传后有效）。
 
 ### 5.3 回归套件（fix+probe6+probe7 内核）
 | 测试 | 规模 | 结果 | 判定 |
@@ -121,8 +159,24 @@
 - **fix2-R19 签名块**（14:55:24 UTC=22:55:24 +08，fork200）：`Unhandled #PF @ 0xffffffff8078f4e3, VA:0x31, READ`（rax=0x1、rcx=0x439fd001、rsi=0x439fc000=mmap 段用户态特征值、rdx/rbx=0xffff80006713fe00 堆指针）——**读穿形态**：Node 指针=0x1 读 `height@+0x30`（VA:0x31=0x1+0x30 携 Node 布局指纹），同 corruption 域第五单（四写一读）；[IDXTREE] 仍 0。
 - **野写者机制旁证**：POISON-HITS-full 82 独有 PA 分类（audit-erratum 查证）无新 bug 族，val=0x1 同型+用户态内容型佐证跨域写穿（详见 FORENSICS 内 audit-erratum 分类节）。
 - **fix2-R15 签名块**（14:04:57 UTC=22:04:57 +08，fork200）：`Unhandled #PF @ 0xffffffff8079fd8e, VA:0x1, WRITE`——与 fix2-R11 **同址同画像**（rax=0xffff800047c3bb00 有效堆指针、rcx=0x1、rdx=0xffffffff7fffff00、rsi=0xffffff0000900000）=Site B 复现。
-- **probe8 扩展候选（新阶段 fix3_* 序列，不混入本序列）**：[IDXTREE] 增加 entry Arc 槽校验（Arc 指针合法性判据+strong count 边界；PROBE8-DESIGN.md）。
-- 后续 26 轮继续跑满拿完整分布（同探针口径不动保持序列可比）。
+- **fix2-R18 签名块**（14:45:23 UTC=22:45:23 +08，mixed）：`Unhandled #PF @ 0xffffffff80793f54, VA:0x1, WRITE`（rax=0xffff80004b1ea800 有效堆、rcx=0x1、rdx=0xffffffff7fffffff、rsi=0xffffff0000900000）——`CowBackend::discard_pending_index_entry+0x1a4`（cow.rs:559），BT 链：`MappingOperation::cancel_prepared_fault_publication`（mod.rs:1461）→`PageFaultApplyAttempt::cancel`（mod.rs:738）→`MmPin::resolve_page_fault_plan`——**fault 取消/退役撤销路径**上的 Arc clone 撞毒槽。寄存器画像与 Site B（R11/R15）逐位同型（rcx=0x1+rsi=0xffffff0000900000+rdx=0xffffffff7fffffxx）但 RIP 不同址=同模式不同单态化副本（见 §5.5 家族表）。
+- **fix2-R28/R30 签名块**（17:19:11 / 17:50:16 UTC=01:19/01:50 +08 12-22，mixed）：R28=`Unhandled #PF @ 0xffffffff806f53b3, VA:0x1, WRITE`（rax=0xffff800048d8e5c0 有效堆、rcx=0x1、r10/r14=0x1）=`MappingOperation::with_current_page_backing::<usize, PagingError, apply_prepared_page_fault::{closure#0}>`（mod.rs:1347）；R30=`Unhandled #PF @ 0xffffffff807a06a0, VA:0x1, READ`（rsi=0x1、rax=rdi=r15=0x0、r8/r10/r14=0x4673b000 用户 mmap 段、r9/r13=0x1000）=`CowBackend::page_object_for_frame`（cow.rs:349）AVL/entry 枚举判别读（`cmp DWORD PTR [rsi],0x2`，rsi=0x1）。R30 BT0→`prepare_cow_fault_inner`（cow.rs:1180）→`prepare_fault_materialization`→`prepare_page_fault_with_pin`。
+- **触发上下文勘正（重要）**：R28/R30 的 BT8-10=信号投递链（`ThreadSignalManager::check_signals_slow_with`（signal/src/api/thread.rs:439）→`check_signals_with_outcome`（signal.rs:355）→install_signal_handler 构建 sigframe 写用户栈→**用户 #PF**→`handle_page_fault`→`MmPin::resolve_page_fault_plan`→COW 准备路径）。**signal 路径是触发者（sigframe 构建踩 COW 用户栈页），不是受害者**：被毒化的槽全部在 CowBackend/CowPageIndex 对象图，signal 域内无自有 bug。lead 初判「signal 路径首度成为受害者」按此修正为「signal 为新触发上下文，受害域不变」。
+- **家族机器级统一表（收案定稿）**——全部 8 HIT 反汇编（本轮 ELF，phase-2 冻结源码单布局，Site 同址复现证明构建可复现）：
+
+| Site | 函数（build 内符号） | 故障指令 | 毒槽 | HIT |
+|------|---------------------|----------|------|-----|
+| A | `alloc::rcs::arc::Arc<FrameAllocation>::drop_slow+0x2d` | `lock dec QWORD PTR [rax]`（rax=0x1） | `[rbx+0x20]` Arc 槽 | R6/R10 |
+| B | `CowBackend::prepare_cow_fault_inner+0x15e` | `lock inc QWORD PTR [rcx]`（rcx=0x1） | `mov rcx,[rax+0x20]` Arc 槽 | R11/R15 |
+| C | `CowBackend::discard_pending_index_entry+0x1a4` | `lock inc QWORD PTR [rcx]`（rcx=0x1） | `[rax+0x20]` Arc 槽 | R18 |
+| D | `page_index::rebalance+0x13` | 读 `height@+0x30`（rax=0x1） | Node 指针=0x1（VA:0x31=0x1+0x30） | R19 |
+| E | `with_current_page_backing` 闭包+0x1e3 | `lock inc QWORD PTR [rcx]`（rcx=0x1） | `[rax+0x20]` Arc 槽 | R28 |
+| F | `CowBackend::page_object_for_frame+0x130` | `cmp DWORD PTR [rsi],0x2`（rsi=0x1） | Node/Link 指针=0x1 | R30 |
+
+  统一机制：①4/6 site 是**同一指令模式**（`mov rcx,[X+0x20]; test rcx; lock inc [rcx]`）= `alloc::rcs::arc::Arc`（计数在分配址+0x00）的 **clone 指令撞毒槽**；Site A=对称的 **drop（lock dec）**。②毒槽两类：**+0x20 Arc 指针槽**（值 0x1）与 **AVL Node/Link 指针槽**（值 0x1）——「小整数落指针槽」域的精确槽位清单；+0x20 偏移在 Node.left（entry@0..0x20、left@+0x20）与各 entry 对象 Arc 字段上反复出现。③**修复改判论**：本构建含 fault 侧 clone 保护（修复③：先 clone `CachedPageBacking`/Arc 再 copy），`lock inc` 正是该 clone 的落地形态——修复把「悬垂 &T 跨退役窗口静默读（旧 VA:0x10/0x1 READ）」改判为「clone 点 fail-fast（新 lock inc VA:0x1 WRITE）」；R6/R10 的 lock dec=退役 drop 侧对称点。**疗效=改判形态而非治愈写者**：野生写者（候选① 跨域 stale &mut UAF 野写）未定罪仍在活动（25% 轮级残余），与「窄疗效」口径完全自洽。
+- **探针盲区勘定**：[IDXTREE] 全程 0 命中≠无 corruption——probe 只覆盖 lower_bound/prune 遍历；R19 的 `rebalance`、R30 的 `page_object_for_frame` 自有遍历均未挂探针，毒槽写入发生在受检路径之外（或检查与使用之间）；R6/R10 的 entry Arc 槽在探针判据外（§5.5 已记）。probe8（fix3_* 新序列）须覆盖 rebalance/page_object_for_frame 遍历+entry Arc 槽。
+- **probe8 扩展候选（新阶段 fix3_* 序列，不混入本序列）**：[IDXTREE] 增加 entry Arc 槽校验（Arc 指针合法性判据+strong count 边界；PROBE8-DESIGN.md），并覆盖 rebalance/page_object_for_frame 遍历。
+- ~~后续 26 轮继续跑满~~ → 32 轮已跑满收案（§5.2 回填完成；显式 fork200 200×200 补跑=fix2_r33）。
 - 冷启对照 99/100×2 vs 压测残留 100/100×2 → 「10pp（vs 历史 90/100）=测量条件差异/该用户态 bug 自身波动」坐实；历史 90/100 标注 patch2 内核不同轮次旧测量。
 - **结论：与本补丁/CowPageIndex 域无关，非补丁回归**（失败模式零变化）。
 
@@ -134,7 +188,7 @@
 
 ## 7. 家族关系结论（回执原始问题）
 
-- **panic-A（NsProxy::drop_slow Arc=0x1）与 VA:0x10（cow.rs:1151（修复前快照，现 prepare_cow_fault_inner @ :1180））同根因吗？** → **同一 corruption 域的同族签名，非独立 bug**。证据：①[NS*BAD] 插桩 0 命中=nsproxy 域内无非法写者，Arc=0x1 为受害槽；②三签名值域同为「小整数落指针槽」（0x1/0x10）；③SOAK-R5/R6 定案的 Node left/right 槽 corruption 与 cow.rs:1151（修复前快照，现 prepare_cow_fault_inner @ :1180） 的 +0x28 槽同为指针槽被小整数污染的形态；④审计域内排除+唯一可行写者类（跨域 stale &mut UAF 野写）可同时产出三类签名（写穿对象不同而已）。⑤修复后同土壤 5/5 双零（phase-2【回填】）。
+- **panic-A（NsProxy::drop_slow Arc=0x1）与 VA:0x10（cow.rs:1151（修复前快照，现 prepare_cow_fault_inner @ :1180））同根因吗？** → **同一 corruption 域的同族签名，非独立 bug**。证据：①[NS*BAD] 插桩 0 命中=nsproxy 域内无非法写者，Arc=0x1 为受害槽；②三签名值域同为「小整数落指针槽」（0x1/0x10）；③SOAK-R5/R6 定案的 Node left/right 槽 corruption 与 cow.rs:1151（修复前快照，现 prepare_cow_fault_inner @ :1180） 的 +0x28 槽同为指针槽被小整数污染的形态；④审计域内排除+唯一可行写者类（跨域 stale &mut UAF 野写）可同时产出三类签名（写穿对象不同而已）。⑤修复后 phase-1 同土壤 5/5 双零（短序列）；phase-2 32 轮 24 双零/8 残余单全为同域毒槽变体（§5.5 家族机器级统一表），家族结论不受残余单影响。
 - user.rs:76（bind InvalidHandle）：独立域（handle 表），40 轮零命中，与本族无关。
 
 ## 8. 探针语义警示（判读规则，永久保留）
