@@ -40,77 +40,60 @@ cargo xtask starry app qemu -t deepseek-harness --arch x86_64 \
 
 ## 2. 手动使用
 
-[交互配置](qemu-x86_64-web.toml) 保留 StarryOS 串口。**如果在 Mac 上使用 Docker 并想用浏览器访问 Web UI，请直接按[第 2.2 节](#22-浏览器访问)启动，跳过下面这条命令。** 直接在 Linux 宿主机运行 QEMU 时，使用默认交互配置即可。
+在仓库根目录按平台启动 QEMU，再到 StarryOS 启动 WebUI。
+
+<a name="intel-mac-原生加速"></a>
+
+### 2.1 macOS 启动 QEMU
+
+**Intel Mac** 在 Mac 终端执行。首次制镜需将仓库挂载到构建容器的 `/workspace`。以后只运行最后一行。
+
+```bash
+# 仅首次
+brew install qemu
+cargo install cargo-binutils
+docker start tgoskits-dsh
+docker exec -w /workspace tgoskits-dsh cargo xtask starry app qemu -t deepseek-harness --arch x86_64
+
+# 日常启动，避开 Docker 占用的 3080
+DSH_WEB_PORT=3081 ./apps/starry/deepseek-harness/run-hvf.sh
+```
+
+**Apple Silicon** 使用已映射 `127.0.0.1:3080:3080` 的构建容器。
+
+```bash
+docker start tgoskits-dsh
+docker exec -it -w /workspace tgoskits-dsh bash
+
+# 在容器内执行
+sed 's/127\.0\.0\.1:3080/0.0.0.0:3080/' apps/starry/deepseek-harness/qemu-x86_64-web.toml \
+  > /tmp/qemu-x86_64-web.toml
+cargo xtask starry app qemu -t deepseek-harness --arch x86_64 \
+  --qemu-config /tmp/qemu-x86_64-web.toml
+```
+
+### 2.2 Linux 启动 QEMU
+
+在宿主机执行，首次运行会自动制镜。
 
 ```bash
 cargo xtask starry app qemu -t deepseek-harness --arch x86_64 \
   --qemu-config qemu-x86_64-web.toml
 ```
 
-进入 `root@starry:` 提示符后，可以直接运行 `dsh --help` 或使用下文的在线命令。按 Ctrl+A 再按 X 退出 QEMU。
+### 2.3 启动 WebUI
 
-### 2.1 真实模型
-
-在客户机内先执行 `bash`，再逐行输入后续命令。等待密钥提示出现后单独输入个人密钥，Bash 会关闭回显。使用独立工作目录，避免把密钥写进 TOML、镜像或命令历史。在线请求会向服务商发送任务和相关上下文，可能产生费用。
-
-```bash
-bash
-work=$(mktemp -d /tmp/dsh-work.XXXXXXXX) && cd "$work"
-read -rsp 'DeepSeek API key: ' DEEPSEEK_API_KEY && echo
-export DEEPSEEK_API_KEY
-dsh headless 'Write a short hello.js using the write tool and read it back.'
-cat hello.js
-dsh-tui
-```
-
-[dsh 启动器](dsh.sh) 原样传递上游参数。终端支持 `/new` 开始新会话、`/exit` 退出。默认权限下 Shell 可能因缺少沙箱而拒绝执行。仅在无敏感数据的隔离测试虚拟机中，确认接受模型能执行任意客户机命令的风险后，才使用下列单次任务。完成所有在线操作后，执行 `unset DEEPSEEK_API_KEY` 清除变量。
-
-```bash
-printf 'starry\n' > input.txt
-dsh headless --permission-mode danger-full-access \
-  'Read input.txt. Write run.cjs to uppercase the file contents. Run node run.cjs > result.txt with Bash and read the result back.' &&
-test "$(cat result.txt)" = STARRY && echo DSH_LIVE_RESULT_OK
-```
-
-### 2.2 浏览器访问
-
-浏览器通过本机的 `127.0.0.1:3080` 访问 StarryOS 内的 DSH。若已在 Linux 宿主机直接启动 QEMU，跳到[启动 Web 服务](#222-启动-web-服务)。
-
-#### 2.2.1 在 Mac 上通过 Docker 启动 QEMU
-
-默认配置只让 QEMU 监听容器内的回环地址，Mac 浏览器无法通过 Docker 端口映射访问它。创建容器时需给 `docker run` 加上 `-p 127.0.0.1:3080:3080`。以仓库挂载在 `/workspace` 的现有容器 `tgoskits-dsh` 为例，在 **Mac 终端**启动容器并检查端口映射。
-
-```bash
-docker start tgoskits-dsh
-docker port tgoskits-dsh 3080/tcp
-```
-
-确认输出为 `127.0.0.1:3080` 后，在 Mac 终端进入容器。如果没有映射，请先在创建容器的命令中补上上述 `-p` 参数。
-
-```bash
-docker exec -it -w /workspace tgoskits-dsh bash
-```
-
-在 **Docker 容器内**的仓库根目录执行以下命令。`sed` 只修改临时配置中的 `hostfwd` 监听地址，让 QEMU 接收 Docker 转发的连接。仓库原配置保持不变，Mac 端仍只向本机发布端口。
-
-```bash
-sed 's/hostfwd=tcp:127\.0\.0\.1:3080/hostfwd=tcp:0.0.0.0:3080/' \
-  apps/starry/deepseek-harness/qemu-x86_64-web.toml \
-  > /tmp/qemu-x86_64-web.toml
-
-cargo xtask starry app qemu -t deepseek-harness --arch x86_64 \
-  --qemu-config /tmp/qemu-x86_64-web.toml
-```
-
-#### 2.2.2 启动 Web 服务
-
-看到 `root@starry:` 提示符后，在 **StarryOS 客户机内**运行以下命令。服务监听客户机网卡地址，`--public-url` 指定浏览器使用的本机地址。
+在 `root@starry:` 下按平台执行一条命令。
 
 ```sh
+# Intel Mac
+dsh web --no-open --host 10.0.2.15 --port 3080 --public-url http://127.0.0.1:3081/
+
+# Apple Silicon / Linux
 dsh web --no-open --host 10.0.2.15 --port 3080 --public-url http://127.0.0.1:3080/
 ```
 
-保持终端运行，在宿主机浏览器中打开终端输出的完整登录链接（含 `?token=…`）。链接包含一次性令牌，请勿分享。
+在宿主机浏览器打开终端输出的完整登录链接（含 `?token=…`）。
 
 ## 3. 故障排查
 
@@ -124,6 +107,10 @@ dsh web --no-open --host 10.0.2.15 --port 3080 --public-url http://127.0.0.1:308
 
 [Web 检查](web-smoke.mjs) 单独验证 Bash、登录令牌交换、Cookie、首页和 JavaScript 资源。服务绑定客户机回环地址和动态端口，无需宿主机转发。通过时输出 `DSH_WEB_PASSED`。
 
+Intel Mac 在仓库根目录执行 `./apps/starry/deepseek-harness/run-hvf.sh smoke`。在 QEMU 启动日志中确认 `-machine q35,accel=hvf`。脚本只修改临时配置，HVF 初始化失败时会退出，不会回退到 TCG。也可把 `smoke` 换成 `offline`、`task` 或 `tui`，分别运行第 1 节的检查。
+
+Linux 或 Docker 环境使用原来的 KVM/TCG 配置执行同一项 Web 检查。
+
 ```bash
 cargo xtask starry app qemu -t deepseek-harness --arch x86_64 \
   --qemu-config qemu-x86_64-smoke.toml
@@ -135,4 +122,4 @@ Web 配置使用两个虚拟 CPU，脚本依次报告服务启动、令牌交换
 
 [构建脚本](build-rootfs.sh) 通过 `app-owned` 模式生成独立的 `rootfs-x86_64-dsh.img`，保留原始 Alpine 镜像。在 Linux 临时目录中安装依赖后，脚本恢复客户机 DNS 配置，再用 `mke2fs -d` 一次写入整个目录，避免逐文件跨宿主机挂载点传输。镜像的逻辑大小为 5 GiB，临时目录和目标目录需要预留足够空间。
 
-基础镜像的大小或修改时间、安装脚本、依赖清单、锁文件或客户机脚本内容变化时，下一次启动会重新制镜。需要更新 Alpine 软件包时，可在命令前加 `DSH_REBUILD=1`。交互模式也使用快照，关机前应另行保存需要保留的输出。
+基础镜像的大小或修改时间、安装脚本、依赖清单、锁文件或客户机脚本内容变化时，下一次在 Linux 运行会重新制镜。需要更新 Alpine 软件包时，可在 Linux 命令前加 `DSH_REBUILD=1`。Mac 端直接复用已有镜像。交互模式也使用快照，关机前应另行保存需要保留的输出。

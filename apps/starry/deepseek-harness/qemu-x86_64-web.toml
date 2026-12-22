@@ -1,5 +1,6 @@
 args = [
     "-machine",
+    # On Intel macOS, run-hvf.sh selects HVF in a temporary copy.
     "q35,accel=kvm:tcg",
     # DSH loads Koffi for shell commands. Its musl binary uses SSE4.1.
     "-cpu", "Nehalem",

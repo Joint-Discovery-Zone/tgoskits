@@ -5,6 +5,16 @@ cd "${STARRY_APP_DIR:?}"
 output="${STARRY_ROOTFS:?}"
 base="${STARRY_WORKSPACE:?}/target/axbuild/rootfs/rootfs-x86_64-alpine.img"
 [[ "${STARRY_ARCH:?}" == x86_64 && "${output##*/}" == rootfs-x86_64-dsh.img ]]
+if [[ $(uname -s) == Darwin ]]; then
+    # The Alpine provisioning tools run on Linux. Share only the finished disk.
+    if [[ ! -s "$output" || "${DSH_REBUILD:-0}" == 1 ]]; then
+        echo "DSH: prepare $output in Linux first (see README.md)" >&2
+        exit 1
+    fi
+    echo "DSH: using prebuilt Linux image $output"
+    exit 0
+fi
+
 exec 9>"$output.lock"
 flock 9
 if [[ ! -s "$base" ]]; then
