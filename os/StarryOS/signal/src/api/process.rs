@@ -6,7 +6,7 @@ use core::{
     array,
     mem::{offset_of, size_of},
     ops::{Index, IndexMut},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 use ax_runtime::task::sync::RawSpinLock;
@@ -71,6 +71,18 @@ pub struct ProcessSignalManager {
     pub(crate) children: RawSpinLock<Vec<(u32, Weak<ThreadSignalManager>)>>,
 
     pub(crate) possibly_has_signal: AtomicBool,
+
+    // [PROBE8][SHADOW] C3 victim-slot shadows: fingerprints of the last
+    // LEGITIMATE `children` state (header and full), written ONLY inside the same
+    // non-IRQ `children` critical section as the legitimate write points
+    // (register_child / unregister_child / rename_child), never by a foreign
+    // cross-domain writer. A read-point live-vs-shadow mismatch therefore proves
+    // a non-legitimate write. Lives in its OWN fields, so a point-write to the
+    // Vec slot cannot reach it. `SHADOW_REVOKED` after Drop so a stale read of
+    // reused memory cannot false-alarm (D4 destroy-revocation: signal slots live
+    // in an Arc, not a tree Node that dies naturally, so revocation is explicit).
+    shadow_children_header: AtomicUsize,
+    shadow_children: AtomicUsize,
 }
 
 /// [PROBE8][SLOTHANDLE] Pointer-layout invariant check for a kernel handle slot,
@@ -109,6 +121,77 @@ pub(crate) fn slothandle_slot(slot: &str, raw: usize) -> bool {
     true
 }
 
+// [PROBE8][SHADOW] C3 children-slot shadow (victim slot = `children` Vec: header
+// words plus every element's `tid`/`Weak` words). Same pattern as GroupExit's
+// `status_fp` D6 shadow: fingerprints are written ONLY by the legitimate write
+// points (register_child / unregister_child / rename_child) inside the SAME
+// non-IRQ `children` critical section as the mutation, never by a foreign
+// cross-domain writer, so a read-point live-vs-shadow mismatch proves a
+// non-legitimate write.
+//
+// Fingerprints are computed from SAFE ACCESSORS only (Vec::as_ptr/len/capacity,
+// u32, Weak::as_ptr): a foreign-corrupted word is read as a plain usize, never
+// reinterpreted as a typed value and never dereferenced (H6 deref-gate: the
+// element walk runs only after the header fingerprint matches the last
+// legitimate sync, so a foreign-swapped/corrupt Vec header cannot self-trap the
+// probe). Sync is whole-state recompute, which structurally covers the Top-N
+// hazards: `mem::swap` buffer-identity swap (register_child), `swap_remove`'s
+// delete-one-write-two (unregister_child) and the half-written `entry.0` u32
+// (rename_child). Every point runs under `children.lock()` (non-irqsave) in
+// process context only; there is no IRQ-context shadow sync. No raw offsets are
+// used anywhere (repr(Rust) field order never assumed), so no offset anchoring
+// is needed: the accessors read exactly the words a foreign writer would clobber.
+const SHADOW_REVOKED: usize = usize::MAX; // same marker as group_exit.rs (D4)
+
+/// [PROBE8][SHADOW] deterministic word mixer for the C3 fingerprints.
+#[inline]
+fn fp_mix(state: usize, word: usize) -> usize {
+    state.rotate_left(5) ^ word.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+}
+
+/// [PROBE8][SHADOW] keeps `SHADOW_REVOKED` unreachable as a legitimate
+/// fingerprint (mirrors group_exit.rs status_fp "never equals REVOKED").
+#[inline]
+fn fp_finalize(state: usize) -> usize {
+    if state == SHADOW_REVOKED {
+        0
+    } else {
+        state
+    }
+}
+
+/// [PROBE8][SHADOW] header-only fingerprint (buffer identity, len, capacity):
+/// NO element dereference, safe on a foreign-swapped buffer.
+fn children_header_fp(children: &Vec<(u32, Weak<ThreadSignalManager>)>) -> usize {
+    let state = fp_mix(0, children.as_ptr() as usize);
+    let state = fp_mix(state, children.len());
+    fp_finalize(fp_mix(state, children.capacity()))
+}
+
+/// [PROBE8][SHADOW] full fingerprint: header plus every element's `tid` and
+/// `Weak` pointer word (safe accessors only).
+fn children_fp(children: &Vec<(u32, Weak<ThreadSignalManager>)>) -> usize {
+    let mut state = children_header_fp(children);
+    for (tid, child) in children.iter() {
+        state = fp_mix(state, *tid as usize);
+        state = fp_mix(state, Weak::as_ptr(child) as usize);
+    }
+    fp_finalize(state)
+}
+
+// [PROBE8][SHADOW] D4 destroy-revocation: signal slots live in an Arc whose
+// memory can be reused after teardown, so unlike a tree Node (owner slot dies
+// with its Node) the shadow must be explicitly revoked; a stale reader of reused
+// memory then sees `SHADOW_REVOKED` (skip) instead of a stale legitimate
+// fingerprint (false mismatch). Mirrors GroupExit's Drop.
+impl Drop for ProcessSignalManager {
+    fn drop(&mut self) {
+        self.shadow_children_header
+            .store(SHADOW_REVOKED, Ordering::Relaxed);
+        self.shadow_children.store(SHADOW_REVOKED, Ordering::Relaxed);
+    }
+}
+
 impl ProcessSignalManager {
     /// Creates a new process signal manager.
     pub fn new(
@@ -116,6 +199,9 @@ impl ProcessSignalManager {
         default_restorer: usize,
         group_exit: Arc<GroupExit>,
     ) -> Self {
+        let empty_children: Vec<(u32, Weak<ThreadSignalManager>)> = Vec::new();
+        let shadow_children_header = AtomicUsize::new(children_header_fp(&empty_children));
+        let shadow_children = AtomicUsize::new(children_fp(&empty_children));
         Self {
             global_init: false,
             init_unkillable: AtomicBool::new(false),
@@ -123,9 +209,45 @@ impl ProcessSignalManager {
             pending: RawSpinLock::new(PendingSignals::default()),
             actions_slot: RawSpinLock::new(actions),
             default_restorer,
-            children: RawSpinLock::new(Vec::new()),
+            children: RawSpinLock::new(empty_children),
+            shadow_children_header,
+            shadow_children,
             possibly_has_signal: AtomicBool::new(false),
         }
+    }
+
+    /// [PROBE8][SHADOW] C3 read-point compare: live `children` state vs the last
+    /// legitimate shadow. Header first (no deref); the element walk runs only
+    /// when the header matches. Warn-only: control flow is unchanged (D6).
+    fn check_children_shadow(&self, children: &Vec<(u32, Weak<ThreadSignalManager>)>) {
+        let shadow_header = self.shadow_children_header.load(Ordering::Relaxed);
+        if shadow_header == SHADOW_REVOKED {
+            return; // legitimately destroyed (D4): skip, never false-alarm
+        }
+        let live_header = children_header_fp(children);
+        if live_header != shadow_header {
+            log::warn!(
+                "[SHADOW] MISMATCH children header live={:#x} shadow={:#x}",
+                live_header,
+                shadow_header
+            );
+            return; // deref-gate: do not walk a foreign-swapped buffer
+        }
+        let shadow = self.shadow_children.load(Ordering::Relaxed);
+        let live = children_fp(children);
+        if live != shadow {
+            log::warn!("[SHADOW] MISMATCH children live={:#x} shadow={:#x}", live, shadow);
+        }
+    }
+
+    /// [PROBE8][SHADOW] C3 legitimate-write sync: called in the SAME `children`
+    /// critical section as the mutation. Whole-state recompute covers both
+    /// `swap_remove`'s delete-one-write-two and `mem::swap`'s buffer-identity
+    /// swap in one derived value; the shadow follows the buffer identity.
+    fn sync_children_shadow(&self, children: &Vec<(u32, Weak<ThreadSignalManager>)>) {
+        self.shadow_children_header
+            .store(children_header_fp(children), Ordering::Relaxed);
+        self.shadow_children.store(children_fp(children), Ordering::Relaxed);
     }
 
     /// Designates the root PID namespace's init before any thread is registered.
@@ -192,9 +314,16 @@ impl ProcessSignalManager {
                 drop(actions);
                 continue;
             }
+            // [PROBE8][SHADOW] C3 pre-write compare: warn on a pre-existing
+            // foreign clobber BEFORE the post-write sync below overwrites its
+            // evidence (a sync alone would silently erase the mismatch).
+            self.check_children_shadow(&children);
             replacement.append(&mut children);
             replacement.push((tid, child));
             core::mem::swap(&mut *children, &mut replacement);
+            // [PROBE8][SHADOW] C3 legitimate-write sync (same critical section):
+            // `mem::swap` changes buffer identity, the shadow follows the buffer.
+            self.sync_children_shadow(&children);
             if self.group_exit.status().is_some() {
                 target.publish_group_kill();
             }
@@ -217,6 +346,8 @@ impl ProcessSignalManager {
                 drop(children);
                 continue;
             }
+            // [PROBE8][SHADOW] C3 read-point compare (deref-gated walk).
+            self.check_children_shadow(&children);
             snapshot.extend(children.iter().cloned());
             break;
         }
@@ -237,17 +368,29 @@ impl ProcessSignalManager {
     pub(super) fn unregister_child(&self, identity: *const ThreadSignalManager) {
         let removed = {
             let mut children = self.children.lock();
+            // [PROBE8][SHADOW] C3 pre-write compare: warn on a pre-existing
+            // foreign clobber BEFORE the post-write sync below overwrites its
+            // evidence.
+            self.check_children_shadow(&children);
             // [PROBE8][SLOTHANDLE] S4: form-only Weak slot check (H5: no strong deref).
             for (_, child) in children.iter() {
                 slothandle_slot("children.weak", Weak::as_ptr(child) as usize);
             }
-            children
+            let removed = children
                 .iter()
                 // Exec may replace the TID. The caller's Weak or the Arc
                 // destructor's implicit Weak keeps this allocation identity
                 // from being reused until removal finishes.
                 .position(|(_, child)| core::ptr::eq(child.as_ptr(), identity))
-                .map(|index| children.swap_remove(index))
+                .map(|index| children.swap_remove(index));
+            if removed.is_some() {
+                // [PROBE8][SHADOW] C3 legitimate-write sync (same critical
+                // section): `swap_remove` is delete-one-write-two -- one
+                // whole-state recompute covers both the vacated slot and the
+                // moved tail element.
+                self.sync_children_shadow(&children);
+            }
+            removed
         };
         // A final Weak drop may release the allocation. Keep it out of the
         // non-sleeping registry lock.
@@ -290,6 +433,8 @@ impl ProcessSignalManager {
             let actions = actions_owner.lock_irqsave();
             let matches = {
                 let children = self.children.lock();
+                // [PROBE8][SHADOW] C3 read-point compare (deref-gated walk).
+                self.check_children_shadow(&children);
                 children.len() == targets.len()
                     && children
                         .iter()
@@ -446,11 +591,21 @@ impl ProcessSignalManager {
         let actions_owner = self.actions();
         let _actions = actions_owner.lock_irqsave();
         let mut children = self.children.lock();
+        // [PROBE8][SHADOW] C3 pre-write compare: warn on a pre-existing foreign
+        // clobber BEFORE the post-write sync below overwrites its evidence.
+        self.check_children_shadow(&children);
+        let mut renamed = false;
         for entry in children.iter_mut() {
             if entry.0 == old_tid {
                 entry.0 = new_tid;
+                renamed = true;
                 break;
             }
+        }
+        if renamed {
+            // [PROBE8][SHADOW] C3 legitimate-write sync (same critical section):
+            // the half-written `entry.0` u32 is covered by the recompute.
+            self.sync_children_shadow(&children);
         }
     }
 
