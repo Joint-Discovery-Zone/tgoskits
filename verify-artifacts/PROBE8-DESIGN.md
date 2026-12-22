@@ -138,3 +138,151 @@ dmesg | grep 'PDDROP'                    # storm_delta 原料（离线按 10s �
 - 本文档：verify-artifacts/PROBE8-DESIGN.md（纯设计，零代码零构建）。
 - ADDENDUM 回填点：§5 探针清单加 probe8 行（落地后）；§5.5 fix3_* 结果（验证后）；若 R6 族再现，新签名块按 fix3-Rx 归档。
 - 实施归属：page_index.rs 修改属 fix-tlb2，本设计不触碰内核源码（soak 在跑，零干扰）。
+
+---
+
+# 补充节（第二稿：probe8 全 scope，fix3_* 序列）
+
+> 依据：lead 口径更新（fix2 累计 **8 panic/32 = 25%**，非 7；R18 归并）、probe8 派件四点 scope（①entry 槽已覆盖=上文；②signal [SLOTHANDLE]；③写者抓捕器；④实施边界）。
+> 命名口径（CONSISTENCY-REVIEW C1）：**SOAK-Rx**=soak A 权威系列；**CEN-Rx**=census 旧系列；**fix2-Rx**=fix2 系列；**fix3-Rx**=本序列新命中。禁裸「R6」。R28/R30=fix-tlb2 已取 TrapFrame 的 signal 域新签名。
+> 日期：2026-12-22（Asia/Shanghai）。**纯设计零代码零构建**；实现属主 fix-tlb2（page_index.rs 在途 WIP），本设计不触内核源码。
+
+## 8. 单态化归并与写者签名模式（lead 新口径，优先读）
+
+### 8.1 问题：同码型多 monomorphization 被误当多 site
+
+`ThreadSignalManager::check_signals_slow_with<I: VmIo, F, C>`（signal/src/api/thread.rs:439）是**泛型函数**，编译出多个单态化副本，各占不同 RIP。**R18（`0xffffffff80793f54`）与 Site B（R11/R15 `0xffffffff8079fd8e`）逐寄存器同型但 RIP 不同址**，正是同一泛型函数的两个 monomorphization，非两个独立 site。
+
+**归并铁则（探针/统计双向）**：
+- **按符号归属，不按 RIP 地址归属**。探针打点与聚类统计以 `fn check_signals_slow_with`（符号名）为聚合键；RIP 仅作辅助指纹，绝不作 site 主键。
+- 否则把「同型多单态化」误判为多 site → **低估家族聚集度**（本应记为「Site B 复现 3 单」的被拆成 3 个独立 site，稀释写者定罪权重）。
+- 落地：探针输出行加 `sym=check_signals_slow_with`（或符号 hash）字段；离线归并按 sym 分组，RIP 只进指纹串。
+
+### 8.2 写者签名模式（TrapFrame 指纹库，供 ③ 针对性捕获）
+
+fix-tlb2 已取参考值，纳入误报面评估与抓捕器触发条件：
+
+| 签名 | RIP | 类型 | 关键 TrapFrame | 模式归并 |
+|---|---|---|---|---|
+| fix2-R18 | `0xffffffff80793f54` | VA:0x1 WRITE | rcx=0x1、rsi=**0xffffff0000900000**、rdx=0xffffffff7fffffxx、rax=有效堆 | **Site B 同型**（同码型另一 monomorphization） |
+| R28 | （signal 域） | VA:0x1 WRITE | rcx=0x1 | refcount 写穿族（`lock incq/decq (%rax)` rax=0x1） |
+| R30 | （signal 域） | VA:0x1 READ | rsi/rcx=0x1、r8=r10=r14=**0x4673b000**(mmap 段)、rbx=0xffff80006234f180 | 小整数落指针槽·读穿 |
+| fix2-R11/R15 | `0xffffffff8079fd8e` | VA:0x1 WRITE | rax=有效堆、rcx=0x1、rdx=0xffffffff7fffff00、rsi=**0xffffff0000900000** | **Site B** |
+| fix2-R6/R10 | `0xffffffff808f92fd` | VA:0x1 WRITE | rax=0x1、rcx=0x80000001、rdx=0x80000000 | **Site A**（entry 槽 refcount） |
+| fix2-R19 | `0xffffffff8078f4e3` | VA:0x31 READ | rax=0x1、rcx=0x439fd001、rsi=0x439fc000 | Node.height@+0x30 读穿（0x1+0x30 携布局指纹） |
+
+**针对性捕获点**：`rsi=0xffffff0000900000` 模式在 **Site B/R18 重复出现** → 疑似同一写者签名，③抓捕器对带此模式的槽位加**定向影子比对**（见 §10）。`0x4673b000`/`0x439fc000`/`0x439fd000` 系 mmap 段用户态特征值（R30/R19）——**不是内核堆指针**，若信号域句柄槽被写入 mmap 段值，是「用户态值漏进内核指针槽」独立形态，[SLOTHANDLE] 须单列此误报面。
+
+## 9. [SLOTHANDLE] signal 域句柄槽合法性校验（scope ②）
+
+### 9.1 受害者句柄槽布局（signal 域可写穿目标）
+
+R28/R30 崩于 `check_signals_slow_with`（thread.rs:439）内 #PF VA:0x1（读/写）。该函数解引用链上的**指针槽**（写 0x1 即崩）：
+
+| 槽 | 定义 | 类型 | 解引用点 | 校验可行性 |
+|---|---|---|---|---|
+| `proc` | thread.rs:72 `proc: Arc<ProcessSignalManager>` | Arc 强 | thread.rs:155/187/271/… 全程 | **可校验**（Arc 指针形） |
+| `actions_slot` | process.rs:63 `RawSpinLock<Arc<RawSpinLock<SignalActions>>>` | Arc 强（可换槽） | thread.rs:271 `self.proc.actions()` | **可校验**（slot 内 Arc 指针形） |
+| `children` 元素 | process.rs:70 `Vec<(u32, Weak<ThreadSignalManager>)>` | Weak | `unregister_child`/遍历 | **可校验**（Weak 指针形，过期=合法 strong 0） |
+| `group_exit` | process.rs:55 `Arc<GroupExit>` | Arc 强 | thread.rs:497 `status()` | 可校验 |
+| `pending`/`blocked`/`stack`/`sigwait` | RawSpinLock<非指针> | 整数/结构 | — | **不查**（整数槽恒不查，[PUBCH] 教训 2） |
+
+### 9.2 [SLOTHANDLE] 校验语义（严循 [PUBCH] 教训，防误报）
+
+**只编码类型布局不变量**（指针槽必为指针形），**绝不移植崩溃寄存器链**（教训 1）；**整数槽恒不查**（教训 2）；**不解引用可疑值**（防探针自陷 #PF）。
+
+- **H1 对齐**：`(v & 7) == 0`（Arc/Weak 头 8 对齐）。
+- **H2 域**：`0xffff_8000_0000_0000 <= v < 0xffff_c000_0000_0000`（与 §1.2 I2 同域；`link_check:492` 同源）。
+- **H3 小整数否决**：H1∧H2 推出（0x1 直接双杀）。R28（rcx=0x1 WRITE）/R30（rsi/rcx=0x1）形态 = 目标槽值 0x1，H1/H2 双杀命中。
+- **H4 mmap 段值单列**（R30 特有误报面）：`0x4000_0000 <= v < 0x8000_0000`（用户态 mmap 段，如 0x4673b000）**不是内核堆指针**——判 `BAD-USERVAL`（独立形态，非 BAD-SLOT），单列计数。若 `check_signals` 句柄槽被写入 mmap 段值 = 用户态值漏进内核指针槽，与「小整数落槽」并列的第二腐败形态。
+- **H5 Weak 过期豁免**：`Weak` 槽（children 元素）strong==0 合法（§1.2 I5 同款，[PUBCH] 教训 5「不做在线变体判别」）；仅校验控制块头可读，strong==0 记 info 不判 BAD。
+- **H6 deref 前置门槛**：H5 控制块读只对 H1∧H2∧过白名单的值执行；BAD 后立即截断不解引用（§1.2 同款）。
+
+### 9.3 [SLOTHANDLE] 挂载点（按符号归属，§8.1）
+
+| 挂载点 | 位置 | 时机 | Tier |
+|---|---|---|---|
+| **S1** | `check_signals_slow_with`（thread.rs:439）入口 prologue | 解引用 `self.proc` 前 | Tier-1（H1+H2+H4 查表） |
+| **S2** | `install_signal_handler`（thread.rs:329）/ `prepare_signal` 内 `self.proc.actions()`（thread.rs:271） | 取 `actions_slot` 内 Arc 前 | Tier-1 |
+| **S3** | `dequeue_deliverable`→`self.proc.dequeue_signal`（thread.rs:155/183） | 每次 signal 出队解引用 proc 前 | Tier-1 |
+| **S4** | `unregister_child`（thread.rs:99）/ `children` 遍历 | Weak 槽遍历（H5） | Tier-2（慢路径） |
+
+**输出 tag**：`[SLOTHANDLE] BAD slot=<field> off={:#x} val={:#x} sym=check_signals_slow_with rip={:#x}`；`BAD-USERVAL`（H4）独立 tag。命中即截断该次信号递送路径（降级为 `SignalOSAction::NoFurtherAction` 或安全返回），防探针自陷，与 probe6 `return found` 同哲学。
+
+## 10. 写者抓捕器：帧复用写穿现场捕获（scope ③）
+
+结合七件套 `[NSCTOR]/[PDDROP]/[NSDROP]`（常开观测）+ probe6 [IDXTREE] + probe7 NSHIST + [PUBCH]（已禁用）。
+
+### 10.1 影子值比对（Shadow-Slot Watch）——推荐主手段
+
+对**受害槽位**（[IDXTREE] owner 槽 d[2]、[SLOTHANDLE] proc/actions_slot）维护**影子副本**，写点前后比对：
+
+- **机制**：探针在槽位**被合法写点更新**时同步写影子（同值）；周期性/事件触发（fork 风暴每个 reap 节点）对**实槽 vs 影子**比对。不一致 = **非法写者在合法写点之间动了槽** → 立即抓现场。
+- **抓现场**：`[SHADOW] MISMATCH slot=… real={:#x} shadow={:#x} sym=…` + **触发 probe7 NSHIST 同址回放**（§2 联动，`nshist_dump`）→ 若「曾 free 后被异域复用」= 候选①（跨域 stale &mut UAF 野写）**当场定罪**；「仍活」= wild-self 野写。
+- **针对性**：对带 §8.2 写者签名模式（`rsi=0xffffff0000900000`）的槽**加权比对频率**（每节点 vs 每 8 节点）。
+- **误报面**：合法写点必须全覆盖（漏一个合法写点=影子永久失同步=误报洪水，[PUBCH] 教训 3 同类）。防线：影子更新点与实槽写点**同函数同临界区**（`RawSpinLock` 内），保证无「写实槽不写影子」窗口。
+
+### 10.2 硬件 watchpoint（DR0-DR3）——辅助手段（x86_64）
+
+- **机制**：对受害槽虚拟地址设 DRn 写 watchpoint（4 槽，x86 调试寄存器）。写穿触发 #DB → 探针抓 TrapFrame = **写者现场**（含写者 RIP/rax，直接点名写点）。
+- **优势**：无需覆盖合法写点，**零漏报**；直接拿写者指令地址 = 「写点未点名」（ADDENDUM §0.3 残留）的终极解。
+- **代价/限**：① 只有 4 个 DR 槽，fork 风暴下受害帧地址动态变化 → 需**帧复用时重设 DRn**（配合 [NSHIST] alloc/free 钩子）；② #DB handler 开销；③ 跨 CPU 各核 DRn 独立 → 需 IPI 广播设 DRn（与 TLB shootdown 同路）。
+- **默认开关**：**默认关**（开销+复杂度），仅在影子比对命中率>0 或需定罪写点时**单点开启**（一次盯一个槽）。
+
+### 10.3 开销量级估计与默认开关
+
+| 手段 | 每节点/操作成本 | 覆盖 | 默认 | 何时开 |
+|---|---|---|---|---|
+| 影子比对（Tier-1 加权） | 受害槽：≤3 条指令+1 影子访存/合法写点；比对：≤2 指令/节点（fork 风暴 reap 节点触发） | 受害槽全覆盖 | **开**（默认，替代 [PUBCH]） | 常开 |
+| 影子比对（普通） | ≤1 影子访存/合法写点 | 同上 | 开 | 常开 |
+| DRn 硬件 watchpoint | #DB 进出 ~50-100 周期/写穿；DRn 重设 IPI | 单槽全写（零漏报） | **关** | 定罪写点时单点开 |
+
+**默认开关汇总**：[SLOTHANDLE] Tier-1（S1-S3）+ 影子比对 **开**；[SLOTHANDLE] Tier-2（S4）+ DRn watchpoint **关**（预算超限先撤 Tier-2，§4 哲学）。零输出纪律沿用：正常路径零串口，仅 BAD/MISMATCH/USERVAL warn（quiet_probes 教训，FORENSICS :274）。
+
+**storm_delta 判据沿用 §4**：fix3 各轮 storm_delta 落 fix2 基线带内（洪水 42-74 / 静默 543-634，10s 窗口 [PDDROP] 行数）；超带回退 Tier-2 + 加权降频。
+
+## 11. 实施边界（scope ④：patch 清单 + hunk 组织 + 零冲突性）
+
+### 11.1 补丁文件清单（仿 RUNBOOK `git apply --include` 分组）
+
+| 组 | patch 文件 | 目标内核文件 | hunk 主题 | `git apply --include` |
+|---|---|---|---|---|
+| **P-IDX** | `PROBE8-IDXTREE.patch` | `os/StarryOS/kernel/src/mm/aspace/backend/cow/page_index.rs` | entry 槽 owner 校验（M1/M2/M3 + I1-I6）+ node_dump 扩 d[2] | `--include=os/StarryOS/kernel/src/mm/aspace/backend/cow/page_index.rs` |
+| **P-SIG** | `PROBE8-SLOTHANDLE.patch` | `os/StarryOS/signal/src/api/thread.rs` + `process.rs` | [SLOTHANDLE] S1-S4 + H1-H6 + sym 归并 tag | `--include='os/StarryOS/signal/src/api/thread.rs' --include='os/StarryOS/signal/src/api/process.rs'` |
+| **P-SHADOW** | `PROBE8-WRITERCATCH.patch` | `mm/aspace/backend/cow/page_index.rs` + `mm/aspace/backend/mod.rs` | 影子槽比对（[SHADOW]）+ DRn watchpoint（可选，默认关） | `--include=.../page_index.rs --include=.../backend/mod.rs` |
+
+- **文件集互斥性**：P-IDX 只碰 page_index.rs；P-SIG 只碰 signal/；P-SHADOW 碰 page_index.rs + backend/mod.rs。**P-IDX 与 P-SHADOW 共享 page_index.rs** → 落地须**串行 apply**（先 P-IDX 再 P-SHADOW，或合并为单 patch），不可并行 `git apply`（RUNBOOK 三 patch 互斥才能并行的先例反用）。
+- **hunk 组织**：每 patch 内 hunk 按「挂载点」归组（M1/M2/M3 或 S1-S4），每 hunk 单一逻辑点，仿 PARKGEN-FIX-DRAFT.patch 的「逻辑条目文件集互斥」风格。
+
+### 11.2 零冲突性标注（与 fix-tlb2 收案期 / page_index.rs WIP）
+
+- **page_index.rs WIP（`git status: M`，M+91/−4）**：probe6/7 在途改动属 fix-tlb2。P-IDX/P-SHADOW 目标含 page_index.rs → **必须 rebase 到 fix-tlb2 提交后落**（R-f 风险），或由 fix-tlb2 统一落地本设计。**本设计期（收案中）零源码改动**，probe8 实现等 lead 拍板。
+- **signal/ 文件**：`signal/src/api/thread.rs`/`process.rs` **不与 fix-tlb2 WIP（page_index.rs）冲突** → P-SIG 可独立、零冲突先落（若需先行验证 signal 域）。
+- **backend/mod.rs**：含 [PUBCH]（已禁用，`skip=true`）+ POISON_SENTINEL。P-SHADOW 触碰它时**不得复用 [PUBCH] 槽**（教训：崩溃链非不变量），新建 [SHADOW] 独立打点。
+- **内核其它源**：本设计（P-IDX/P-SIG/P-SHADOW）目标文件集 ⊆ {page_index.rs, backend/mod.rs, signal/thread.rs, signal/process.rs}，与 PARKGEN（ax-task 7 文件）/BGPIDS（task/resources.rs + bash jobs.c）**文件集互斥** → 可与它们共存同一工作树，`git apply --check` 各自独立预检（RUNBOOK §1.1.1 先例）。
+
+### 11.3 验证计划（fix3_* 新序列）——§5 的全 scope 扩展
+
+- 归档 `fix3_rNN_<variant>.log` + `.sig`，NN 从 01 起，**绝不覆盖** fix_r*/fix2_r*/soak_r*/.baseline*。轮形态对齐 fix2（fork200+mixed，15min/轮，≥6 轮）。
+- 每轮判据（扩 §5.2）：panic=0；[IDXTREE] BAD node=0；**[IDXTREE] BAD-ENTRY=0**；**[SLOTHANDLE] BAD slot=0**；**[SLOTHANDLE] BAD-USERVAL 计数**（非门禁，单列）；**[SHADOW] MISMATCH=0**；误报复核=0；探针自陷 #PF=0；storm_delta 同量级。
+- 采集：`dmesg | grep -c` 分别计 `IDXTREE] BAD node=`、`IDXTREE] BAD-ENTRY`、`SLOTHANDLE] BAD slot=`、`SLOTHANDLE] BAD-USERVAL`、`SHADOW] MISMATCH`、`HIST-MATCH`。
+- 二分支判定（§5.3）：① 土壤在 → R6/R28/R30 族从「#PF 崩溃」前移为「[IDXTREE]/[SLOTHANDLE] 运行时告警」，且 [SHADOW]+NSHIST 回放**点名写者写点**（候选① 定罪）；② 土壤除（fix-tlb2 生效）→ 全程双零 + storm_delta 同量级。
+
+## 12. 风险与开放问题（全 scope 增补）
+
+| # | 风险 | 处置 |
+|---|---|---|
+| R-i | **monomorphization 归并**：同码型多 RIP 被当多 site | §8.1 铁则：探针/统计按 sym 归并，RIP 仅指纹 |
+| R-j | [SLOTHANDLE] H4 mmap 段值（0x4673b000 等）误报 | BAD-USERVAL 独立 tag，与 BAD-slot 分列；登记实证值入 H4 白名单 |
+| R-k | 影子比对合法写点漏覆盖 → 误报洪水 | 影子写点与实槽写点同函数同 `RawSpinLock` 临界区 |
+| R-l | DRn watchpoint 跨 CPU DRn 独立 + 只 4 槽 | 默认关；帧复用时经 IPI 重设（与 TLB shootdown 同路）；单点开 |
+| R-m | P-IDX/P-SHADOW 共享 page_index.rs → 串行 apply | 落地 rebase 到 fix-tlb2 后，P-IDX 先、P-SHADOW 后 |
+| R-n | Weak 过期（strong=0）被误判 | H5 豁免（§1.2 I5/教训 5 同款） |
+| R-o | 整数槽（pending/blocked/stack/sigwait）被误查 | 「整数槽恒不查」成文（教训 2）；仅查 offset_of 锚定指针槽 |
+| R-p | 探针自陷 #PF | deref 前置门槛（H1∧H2∧白名单）；BAD/MISMATCH 即截断 |
+
+## 13. 交付物与回填点（全 scope）
+
+- 本文档：verify-artifacts/PROBE8-DESIGN.md（纯设计，零代码零构建；第一稿 §0-7=entry 槽 + 本稿 §8-13=signal/写者/边界）。
+- **ADDENDUM 回填点**（落地后，本设计期不碰 ADDENDUM）：§5 探针清单加 probe8 行（P-IDX/P-SIG/P-SHADOW）；§5.5 fix3_* 结果；R6/R28/R30 族若再现按 fix3-Rx 归档；§8.1 monomorphization 归并口径回填 CONSISTENCY-REVIEW C1。
+- **实施归属**：page_index.rs/backend/mod.rs 修改属 fix-tlb2（在途 WIP），signal/ 可独立零冲突；本设计不触内核源码（收案期零干扰）。
