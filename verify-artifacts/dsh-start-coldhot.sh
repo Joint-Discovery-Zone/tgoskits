@@ -325,10 +325,27 @@ QEMU_PID=$!
 echo "  QEMU PID=$QEMU_PID"
 sleep 4
 setsid nohup python3 "$HELPER_DIR/serial_bridge.py" > /tmp/bridge.log 2>&1 < /dev/null &
-echo "  serial bridge started (FIFO single-writer: this script)"
+BRIDGE_PID=$!
+echo "  serial bridge started (FIFO single-writer: this script) pid=$BRIDGE_PID"
+
+# HARNESS-HARDEN: bridge exit is never a normal end mid-run: `=== serial closed ===`
+# marks QEMU-socket EOF (guest/QEMU died); a killed bridge writes nothing, so also
+# probe the captured pid. Callers must FAIL explicitly, never stall on a dead FIFO.
+bridge_dead() {
+  grep -aq '=== serial closed ===' /tmp/serial_out.log 2>/dev/null && return 0
+  ! kill -0 "$BRIDGE_PID" 2>/dev/null
+}
 
 # serial helper: write one command into the guest shell
-guest() { echo "$1" > /tmp/serial_in; sleep 2; }
+# HARNESS-HARDEN (poison-1 45h-zombie lesson): with no FIFO reader (dead bridge)
+# a plain `echo > fifo` blocks forever at open(); route the write through
+# timeout(1)+dd (dd opens the FIFO inside the timed process) so a dead bridge
+# surfaces as a warning instead of hanging the control loop.
+guest() {
+  printf '%s\n' "$1" | timeout 15 dd of=/tmp/serial_in status=none 2>/dev/null \
+    || echo "  [guest-warn] serial_in write failed/timed out (bridge/FIFO dead?)" >&2
+  sleep 2
+}
 
 # probe marker trick: the echoed command line contains $(printf 'x') literally,
 # only the real output line prints the expanded marker, so grep matches output only.
@@ -339,6 +356,10 @@ READY=0
 for i in $(seq 1 30); do
   guest "echo PROBE_RESULT_\$(printf 'x')OK"
   sleep 5
+  if bridge_dead; then
+    echo "FAIL_AT=$(date +%s) reason=bridge-exited stage=guest-shell-wait (serial closed != normal end)" >&2
+    exit 1
+  fi
   if grep -aq "$BOOT_MARK" /tmp/serial_out.log 2>/dev/null; then READY=1; break; fi
 done
 if [ "$READY" != 1 ]; then
@@ -352,7 +373,9 @@ echo "  guest shell ready."
 echo "[4.5/6] Upload instrumentation scripts into guest..."
 upload_file() {
   local dst="$1" src="$2"
-  { printf "cat > %s <<'ZZEOF'\n" "$dst"; cat "$src"; printf 'ZZEOF\n'; } > /tmp/serial_in
+  { printf "cat > %s <<'ZZEOF'\n" "$dst"; cat "$src"; printf 'ZZEOF\n'; } \
+    | timeout 30 dd of=/tmp/serial_in status=none 2>/dev/null \
+    || echo "  [upload-warn] serial_in write failed/timed out for $dst" >&2
   sleep 2
 }
 upload_file /tmp/poll.sh "$HELPER_DIR/poll.sh"
@@ -367,16 +390,26 @@ guest 'U=$(cut -d" " -f1 /proc/uptime); echo $U > /tmp/t_start; ( NODE_OPTIONS="
 guest 'NPID=""; for i in $(seq 1 40); do NPID=$(pgrep -f "bin.js web" | head -1); [ -n "$NPID" ] && break; sleep 0.5; done; echo NODEPID_$NPID; ( sh /tmp/poll.sh $NPID /tmp/procstat.log & ); echo POLLERS_STARTED'
 
 TOKEN=""
+POLL_DEADLINE=$(( $(date +%s) + 720 ))  # HARNESS-HARDEN: hard wall-clock cap for the nominal 12min window
 for i in $(seq 1 72); do
   sleep 10
+  if bridge_dead; then
+    echo "FAIL_AT=$(date +%s) reason=bridge-exited stage=token-poll (serial closed != normal end)" >&2
+    exit 1
+  fi
   guest 'grep -ao "token=[A-Za-z0-9_-]*" /tmp/dsh.log | tail -1'
   TOKEN=$(grep -ao "token=[A-Za-z0-9_-]*" /tmp/serial_out.log 2>/dev/null | tail -1 | cut -d= -f2 || true)  # PATCHED: set -euo pipefail + empty grep = script death on first poll
   if [ -n "$TOKEN" ]; then break; fi
+  if [ "$(date +%s)" -ge "$POLL_DEADLINE" ]; then
+    echo "  [poll-warn] token-poll wall-clock deadline (720s) hit at iteration $i; falling through to no-token FAIL" >&2
+    break
+  fi
 done
 
 guest 'cut -d" " -f1 /proc/uptime > /tmp/t_ready; echo READY_STAMPED'
 
 if [ -z "$TOKEN" ]; then
+  echo "FAIL_AT=$(date +%s) reason=no-token-in-window stage=token-poll" >&2
   echo "  WARNING: no token within 12 min. DSH may still be starting (current kernels are slow at startup)" >&2
   echo "  last guest log lines:" >&2
   guest 'tail -20 /tmp/dsh.log'
