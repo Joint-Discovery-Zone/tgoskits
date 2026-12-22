@@ -5,7 +5,7 @@ use core::{
     any::Any,
     fmt,
     hash::{Hash, Hasher},
-    sync::atomic::{AtomicBool, AtomicU8, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering},
 };
 
 use ax_memory_addr::{MemoryAddr, PAGE_SIZE_4K, PhysAddr, VirtAddr, VirtAddrRange};
@@ -61,8 +61,88 @@ struct FrameAllocation {
     _anchor: Option<Arc<dyn Any + Send + Sync>>,
 }
 
+// [COWANCHOR] probe family (fix3 post-run-3 batch; lead order 2026-12-22, spec:
+// cow-retire-audit 941f296ba RETIRED-WINDOW-CLONE.md + fix-tlb2 slot order):
+// bracket and validate the FrameAllocation._anchor fat-pointer slot (data word
+// @+0x10, vtable word @+0x18 in-object; +0x20/+0x28 from the Arc block base,
+// the fix3_r03/r06/r09/r11 forensic view) — the fix3_r03_fork200 victim (0x1
+// residue in the data half died at `lock incq (%rcx)`, rip=0xffffffff8082455e).
+// Layout is pinned at compile time below so any drift breaks the build.
+const ANCHOR_SLOT_OFF: usize = core::mem::offset_of!(FrameAllocation, _anchor);
+const _: () = assert!(core::mem::size_of::<FrameRelease>() == 16);
+const _: () = assert!(core::mem::size_of::<FrameAllocation>() == 48);
+const _: () = assert!(ANCHOR_SLOT_OFF == 16);
+const _: () = assert!(core::mem::offset_of!(FrameAllocation, base) == 32);
+const _: () = assert!(core::mem::offset_of!(FrameAllocation, bytes) == 40);
+const _: () = assert!(core::mem::offset_of!(FrameAllocation, release) == 0);
+const _: () = assert!(core::mem::size_of::<Option<Arc<dyn Any + Send + Sync>>>() == 16);
+
+// Routine lifecycle logs are rate-capped; the anomaly path is uncapped so a
+// hit can never be swallowed by the cap.
+static COWANCHOR_LOGS: AtomicUsize = AtomicUsize::new(0);
+static COWANCHOR_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+/// Pointer-domain shape check for _anchor slot words: 8-aligned canonical
+/// kernel words (bits 63:47 all ones). Admits linear/direct-map heap words
+/// (0xffff8000_...) and image words (vtables in 0xffffffff8...); rejects
+/// small-integer residue (0x1/0x10 family) and non-canonical suspects such as
+/// 0xffffff00_0090_0000 (the recurring R18 signature value).
+fn anchor_word_ok(word: usize) -> bool {
+    (word & 7) == 0 && (word >> 47) == 0x1ffff
+}
+
+/// Raw view of the _anchor fat-pointer pair. The typed Option match stays the
+/// only None/Some authority (the niche is representation-defined); this read
+/// only supplies the two words for domain validation and forensics.
+fn anchor_slot_words(allocation: &FrameAllocation) -> [usize; 2] {
+    unsafe {
+        core::ptr::read(
+            core::ptr::addr_of!(allocation._anchor)
+                as *const Option<Arc<dyn Any + Send + Sync>> as *const [usize; 2],
+        )
+    }
+}
+
+fn cowanchor_log(kind: &str, alloc: usize, pair: [usize; 2]) -> bool {
+    let epoch = COWANCHOR_EPOCH.fetch_add(1, Ordering::Relaxed);
+    if kind == "BAD" || COWANCHOR_LOGS.fetch_add(1, Ordering::Relaxed) < 64 {
+        warn!(
+            "[COWANCHOR] {kind} alloc={:#x} slot={:#x} data={:#x} vt={:#x} epoch={epoch}",
+            alloc,
+            alloc + ANCHOR_SLOT_OFF,
+            pair[0],
+            pair[1],
+        );
+        return true;
+    }
+    false
+}
+
+/// Raw forensic word dump of the FrameAllocation pointee (warn forensics only,
+/// never gates control flow). Extent = the whole object = 6 qwords, kept
+/// in-bounds by the size_of::<FrameAllocation>() == 48 pin above. Word map
+/// (DWARF-verified, rustc reordered): [0)=release.deallocate (fn-ptr niche: 0
+/// when release is None) [1)=release.align [2..4)=_anchor(data,vt) (vt niche:
+/// 0 when None) [4)=base [5)=bytes.
+fn alloc_dump(allocation: &FrameAllocation) -> [usize; 6] {
+    let addr = allocation as *const FrameAllocation as usize;
+    let mut out = [0usize; 6];
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = unsafe { (addr.wrapping_add(i * 8) as *const usize).read() };
+    }
+    out
+}
+
 impl Drop for FrameAllocation {
     fn drop(&mut self) {
+        if self._anchor.is_some() {
+            let pair = anchor_slot_words(self);
+            if anchor_word_ok(pair[0]) && anchor_word_ok(pair[1]) {
+                cowanchor_log("RETIRE", self as *const _ as usize, pair);
+            } else {
+                cowanchor_log("BAD", self as *const _ as usize, pair);
+            }
+        }
         if let Some(release) = self.release.take() {
             (release.deallocate)(self.base, release.align);
         }
@@ -103,7 +183,23 @@ impl FrameLease {
     /// This closes the unanchored-borrow UAF window where a bare `&T` could
     /// dangle once `_anchor`'s Arc was dropped by the retirement path.
     pub(crate) fn provider<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
-        self.allocation._anchor.clone()?.downcast::<T>().ok()
+        // [COWANCHOR] read-side sentinel (fix3 post-run-3 batch item ③): the
+        // typed Option match is the only None/Some authority (representation-
+        // defined niche), then the raw pair's pointer domain is validated
+        // BEFORE the clone — the r3 wild write parked a 0x1 residue in the
+        // data half and the clone died at `lock incq` (fix3_r03_fork200,
+        // rip=0xffffffff8082455e). A corrupt slot degrades to a defensive
+        // None: `cached_source.is_none()` is already a legal branch in
+        // prepare_cow_fault_inner (raw-copy path), so semantics are preserved
+        // and the #PF becomes a [COWANCHOR] BAD diagnosis instead of a death.
+        let anchor = self.allocation._anchor.as_ref()?;
+        let pair = anchor_slot_words(&self.allocation);
+        if !anchor_word_ok(pair[0]) || !anchor_word_ok(pair[1]) {
+            cowanchor_log("BAD", &*self.allocation as *const FrameAllocation as usize, pair);
+            return None;
+        }
+        cowanchor_log("CLONE", &*self.allocation as *const FrameAllocation as usize, pair);
+        anchor.clone().downcast::<T>().ok()
     }
 
     pub(super) fn is_exclusive_base_allocation(&self) -> bool {
@@ -137,15 +233,35 @@ impl FrameLease {
         if bytes == 0 {
             return None;
         }
+        let allocation = Arc::new(FrameAllocation {
+            base: paddr,
+            bytes,
+            release: None,
+            _anchor: anchor,
+        });
+        // [COWANCHOR] NEW + construction dump (batch item ②): 3-word lease +
+        // 6-word allocation dump = the 9 words of the anchoring capability;
+        // each extent in-bounds and layout-pinned above.
+        if allocation._anchor.is_some() {
+            let pair = anchor_slot_words(&allocation);
+            let alloc_addr = Arc::as_ptr(&allocation) as usize;
+            let kind = if anchor_word_ok(pair[0]) && anchor_word_ok(pair[1]) {
+                "NEW"
+            } else {
+                "BAD"
+            };
+            if cowanchor_log(kind, alloc_addr, pair) {
+                let d = alloc_dump(&allocation);
+                warn!(
+                    "[COWANCHOR] NEWDUMP alloc={alloc_addr:#x} lease={:#x} {:#x} {:#x} d={:#x} {:#x} {:#x} {:#x} {:#x} {:#x}",
+                    paddr.as_usize(), bytes, alloc_addr, d[0], d[1], d[2], d[3], d[4], d[5],
+                );
+            }
+        }
         Some(Self {
             paddr,
             bytes,
-            allocation: Arc::new(FrameAllocation {
-                base: paddr,
-                bytes,
-                release: None,
-                _anchor: anchor,
-            }),
+            allocation,
         })
     }
 

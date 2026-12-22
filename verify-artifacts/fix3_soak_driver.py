@@ -83,6 +83,7 @@ def scan_signature():
         'shadow_mismatch': out.count('[SHADOW] MISMATCH'),
         'idxtree_bad': out.count('[IDXTREE] BAD'),
         'idxtree_badentry': out.count('[IDXTREE] BAD-ENTRY'),
+        'cowanchor_bad': out.count('[COWANCHOR] BAD'),
     }
     return asv, panic, runa, judges
 
@@ -135,7 +136,8 @@ def run_round(rnd, variant):
         time.sleep(20)
         asv, panic, runa, judges = scan_signature()
         judge_hit = (judges['slothandle_bad'] > 0 or judges['shadow_mismatch'] > 0
-                     or judges['idxtree_bad'] > 0 or judges['idxtree_badentry'] > 0)
+                     or judges['idxtree_bad'] > 0 or judges['idxtree_badentry'] > 0
+                     or judges['cowanchor_bad'] > 0)
         if asv or panic or judge_hit or not qemu_alive():
             log("ROUND %d HIT asv=%s panic=%s runA=%s alive=%s judges=%s" % (rnd, asv, panic, runa, qemu_alive(), judges))
             archive(variant, rnd, asv, panic, runa, judges); return
