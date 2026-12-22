@@ -19,3 +19,5 @@
 ## 教训
 
 WAKESTATE-LAYOUT-AUDIT 教训第二次兑现：**声明序≠布局序**，rustc 对齐降序重排；凡引用字段偏移必须以 DWARF/objdump 实证为准，推定布局需标注未证。
+
+> **lead 裁决 2026-12-22**：中毒槽=_anchor（块基址坐标 +0x20），证据=r11 drop_slow 布局算术+provider() 语义路径；base 组（对象坐标 +0x20/+0x28）保持未污染状态，两组 fat 槽同打建议记 fix4 后扩面队列。
