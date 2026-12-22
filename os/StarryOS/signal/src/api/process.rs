@@ -63,6 +63,13 @@ pub struct ProcessSignalManager {
     /// [`Self::actions`] which clones the strong reference under the slot
     /// lock for the duration of one operation.
     actions_slot: RawSpinLock<Arc<RawSpinLock<SignalActions>>>,
+    // [PROBE8][SHADOW] C2b: last-legitimate-write shadow of the `actions_slot`
+    // Arc (disposition identity) pointee address. Written ONLY by the legitimate
+    // write points (init + reset_actions_for_exec) in the same critical section as
+    // the slot mutation, never by a foreign cross-domain writer, so a read-point
+    // live-vs-shadow mismatch proves a non-legitimate write. Own field => a
+    // point-write to the Arc slot cannot reach it. SHADOW_REVOKED on Drop (D4).
+    shadow_actions_slot: AtomicUsize,
 
     /// The default restorer function.
     pub(crate) default_restorer: usize,
@@ -189,6 +196,8 @@ impl Drop for ProcessSignalManager {
         self.shadow_children_header
             .store(SHADOW_REVOKED, Ordering::Relaxed);
         self.shadow_children.store(SHADOW_REVOKED, Ordering::Relaxed);
+        self.shadow_actions_slot
+            .store(SHADOW_REVOKED, Ordering::Relaxed);
     }
 }
 
@@ -202,12 +211,14 @@ impl ProcessSignalManager {
         let empty_children: Vec<(u32, Weak<ThreadSignalManager>)> = Vec::new();
         let shadow_children_header = AtomicUsize::new(children_header_fp(&empty_children));
         let shadow_children = AtomicUsize::new(children_fp(&empty_children));
+        let actions_ptr = Arc::as_ptr(&actions) as usize;
         Self {
             global_init: false,
             init_unkillable: AtomicBool::new(false),
             group_exit,
             pending: RawSpinLock::new(PendingSignals::default()),
             actions_slot: RawSpinLock::new(actions),
+            shadow_actions_slot: AtomicUsize::new(actions_ptr),
             default_restorer,
             children: RawSpinLock::new(empty_children),
             shadow_children_header,
@@ -219,6 +230,19 @@ impl ProcessSignalManager {
     /// [PROBE8][SHADOW] C3 read-point compare: live `children` state vs the last
     /// legitimate shadow. Header first (no deref); the element walk runs only
     /// when the header matches. Warn-only: control flow is unchanged (D6).
+    /// [PROBE8][SHADOW] C2b actions_slot read-point compare: live Arc pointee addr
+    /// vs the last legitimate shadow. A foreign cross-domain write to the slot swaps
+    /// the Arc to a forged address => live != shadow => MISMATCH. Warn-only (D6).
+    fn check_actions_shadow(&self, live: usize) {
+        let shadow = self.shadow_actions_slot.load(Ordering::Relaxed);
+        if shadow == SHADOW_REVOKED {
+            return; // legitimately destroyed (D4): skip, never false-alarm
+        }
+        if live != shadow {
+            log::warn!("[SHADOW] MISMATCH actions_slot live={:#x} shadow={:#x}", live, shadow);
+        }
+    }
+
     fn check_children_shadow(&self, children: &Vec<(u32, Weak<ThreadSignalManager>)>) {
         let shadow_header = self.shadow_children_header.load(Ordering::Relaxed);
         if shadow_header == SHADOW_REVOKED {
@@ -285,6 +309,8 @@ impl ProcessSignalManager {
             drop(guard);
             return Arc::new(RawSpinLock::new(SignalActions::default()));
         }
+        // [PROBE8][SHADOW] C2b read-point compare: live Arc pointee vs last legit shadow.
+        self.check_actions_shadow(Arc::as_ptr(&*guard) as usize);
         guard.clone()
     }
 
@@ -579,7 +605,17 @@ impl ProcessSignalManager {
             }
         }
         let replacement = Arc::new(RawSpinLock::new(new_actions));
-        let previous = core::mem::replace(&mut *self.actions_slot.lock_irqsave(), replacement);
+        let new_ptr = Arc::as_ptr(&replacement) as usize;
+        let previous = {
+            let mut guard = self.actions_slot.lock_irqsave();
+            // [PROBE8][SHADOW] C2b pre-write compare: warn on a pre-existing foreign
+            // clobber BEFORE the post-write sync below overwrites its evidence.
+            self.check_actions_shadow(Arc::as_ptr(&*guard) as usize);
+            let prev = core::mem::replace(&mut *guard, replacement);
+            // [PROBE8][SHADOW] C2b legitimate-write sync (same critical section).
+            self.shadow_actions_slot.store(new_ptr, Ordering::Relaxed);
+            prev
+        };
         // The old Arc may own the final allocation reference.
         drop(previous);
     }
