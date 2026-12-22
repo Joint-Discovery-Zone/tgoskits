@@ -290,10 +290,21 @@ impl CowPageIndex {
                 nshist_dump(node_addr); // [PROBE7/8] alloc/free history replay
                 return found;
             }
-            if link_check(d[4]) || link_check(d[5]) {
+            // [PROBE8][IDXTREE] P-IDX M2 anchor fix 2 (post-e50b5434d entry growth):
+            // shadow_owner [usize;2] at entry+32 grew the entry 32B->48B, silently
+            // moving left/right from +32/+40 to +48/+56 — raw d[4],d[5] are now the
+            // SHADOW words, not links (fix3 run-2 r01 flood: 4430 "BAD node="
+            // slotL=0x1 slotR=heap-ptr = duplicated owner/shadow pair; [SHADOW]
+            // MISMATCH==0 => legal values => 误报复核, run-2 VOIDED; masked in run-1
+            // by the owner-check `return found` short-circuit). Links are read via
+            // offset_of!(Node, left/right) — compile-time anchored, immune to later
+            // field shifts ("任何后续字段插入都会静默挪位").
+            let link_l = unsafe { core::ptr::read((node_addr + LINK_LEFT_OFF) as *const usize) };
+            let link_r = unsafe { core::ptr::read((node_addr + LINK_RIGHT_OFF) as *const usize) };
+            if link_check(link_l) || link_check(link_r) {
                 warn!(
-                    "[IDXTREE] BAD node={:#x} key={:#x} slotL={:#x} slotR={:#x} neigh={:#x} {:#x} {:#x} {:#x} {:#x} {:#x} {:#x}",
-                    node_addr, node.key(), d[4], d[5], d[0], d[1], d[2], d[3], d[4], d[5], d[6]
+                    "[IDXTREE] BAD node={:#x} key={:#x} slotL={:#x} slotR={:#x} kind=link neigh={:#x} {:#x} {:#x} {:#x} {:#x} {:#x} {:#x}",
+                    node_addr, node.key(), link_l, link_r, d[0], d[1], d[2], d[3], d[4], d[5], d[6]
                 );
                 nshist_dump(node_addr); // [PROBE7] alloc/free history replay
                 return found;
@@ -572,6 +583,12 @@ const OWNER_SLOT_OFF: usize =
 // [PROBE8][SHADOW] shadow slot offset (compiled-time anchored, beside owner).
 const SHADOW_SLOT_OFF: usize = core::mem::offset_of!(Node, entry)
     + core::mem::offset_of!(CowPageIndexEntry, shadow_owner);
+// [PROBE8][IDXTREE] link slot offsets (compile-time anchored). CAUTION: raw-qword
+// indices into a node (d[N]) go stale on any entry growth — the shadow_owner
+// insertion moved left/right from +32/+40 to +48/+56 (fix3 run-2 "BAD node="
+// misfire on shadow words). Prefer offset_of! anchors over d[N].
+const LINK_LEFT_OFF: usize = core::mem::offset_of!(Node, left);
+const LINK_RIGHT_OFF: usize = core::mem::offset_of!(Node, right);
 
 fn owner_check(val: usize) -> bool {
     if val == 0 { return false; }             // None / zero niche (I6 logged separately)
