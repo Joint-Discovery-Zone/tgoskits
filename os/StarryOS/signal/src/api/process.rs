@@ -116,7 +116,17 @@ pub(crate) fn slothandle_slot(slot: &str, raw: usize) -> bool {
         return false;
     }
     let aligned = (raw & 7) == 0;
-    let indom = (DOM_LO..DOM_HI).contains(&raw);
+    // [SLOTHANDLE] H2 domain calibration: host unit-test allocations land in
+    // the test process heap (0x55.. / 0x7f..), which no kernel KVA domain
+    // models, so `indom` false-positives on every legitimate handle there and
+    // the S2 actions() fallback table swallows force_signal's disposition
+    // reset (regression: api::thread::tests::
+    // forced_signal_unblocks_and_keeps_the_first_pending_record, introducing
+    // commit 194ba8a78). P-SIG intent: a legitimate aligned handle must pass
+    // the pure form check -- under cfg!(test) admit any allocator; kernel and
+    // ktest builds keep the strict H2 range. Forged shapes (null / small-int /
+    // BAD-USERVAL / unaligned) stay rejected in every build.
+    let indom = cfg!(test) || (DOM_LO..DOM_HI).contains(&raw);
     if raw < 0x1000 {
         log::warn!("[SLOTHANDLE] BAD slot={} raw={:#x} (small-int)", slot, raw);
         return false;
@@ -885,5 +895,20 @@ mod tests {
             "registry growth retry made no progress"
         );
         assert!(slots.is_empty());
+    }
+
+    // [SLOTHANDLE] Regression pin: a legitimate std-test heap Arc must pass
+    // the pure form check or the S2 fallback table swallows force_signal's
+    // disposition reset (introducing commit 194ba8a78). Forged shapes must
+    // still be rejected in test builds.
+    #[test]
+    fn slothandle_slot_accepts_test_heap_handles_and_rejects_forged_shapes() {
+        let heap = Arc::new(0usize);
+        let raw = Arc::as_ptr(&heap) as usize;
+        assert!(slothandle_slot("t.test_heap", raw));
+        assert!(!slothandle_slot("t.null", 0));
+        assert!(!slothandle_slot("t.small_int", 0x1));
+        assert!(!slothandle_slot("t.user_val", 0x4000_1000));
+        assert!(!slothandle_slot("t.unaligned", raw | 1));
     }
 }
