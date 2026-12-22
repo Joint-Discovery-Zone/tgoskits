@@ -221,6 +221,16 @@ impl CowPageIndex {
             // Intercepts the R6 family (entry Arc slot = 0x1) BEFORE the refcount
             // `lock incq` write-through, turning crash forensics into a runtime warn.
             let owner = unsafe { core::ptr::read((node_addr + OWNER_SLOT_OFF) as *const usize) };
+            // [PROBE8][SHADOW] P-SHADOW shadow-compare: live owner vs last-legitimate shadow.
+            // A foreign owner write that missed the shadow => MISMATCH => nshist_dump conviction.
+            let shadow = unsafe { core::ptr::read((node_addr + SHADOW_SLOT_OFF) as *const usize) };
+            if shadow != owner {
+                warn!(
+                    "[SHADOW] MISMATCH node={:#x} key={:#x} live_owner={:#x} shadow={:#x}",
+                    node_addr, node.key(), owner, shadow
+                );
+                nshist_dump(node_addr);
+            }
             if owner_check(owner) {
                 warn!(
                     "[IDXTREE] BAD-ENTRY node={:#x} key={:#x} slot_off={:#x} val={:#x} kind=owner",
@@ -399,8 +409,7 @@ impl CowPageIndex {
             if !node.entry().owner.owns(page) {
                 return Err(CowPageIndexInsertError::Invalid(StarryError::BadState));
             }
-            return Ok(Some(core::mem::replace(
-                &mut node.entry_mut().owner,
+            return Ok(Some(node.entry_mut().replace_owner(
                 CowPageIndexOwner::Published(Arc::downgrade(page)),
             )));
         }
@@ -428,10 +437,7 @@ impl CowPageIndex {
         if !entry.owner.owns(page) || page.mapping_refs() == 0 {
             return Err(StarryError::BadState);
         }
-        Ok(core::mem::replace(
-            &mut entry.owner,
-            CowPageIndexOwner::Published(Arc::downgrade(page)),
-        ))
+        Ok(entry.replace_owner(CowPageIndexOwner::Published(Arc::downgrade(page))))
     }
 
     pub(super) fn discard_pending(
@@ -515,6 +521,10 @@ const OWNER_SLOT_OFF: usize =
 // the suspect value (R-e). Legit forms pass: kernel-heap Arc/Weak ptr, the
 // Weak::new() sentinel (usize::MAX, I4), and the 0/None niche. Integer slots
 // (paddr/size/height/tag) are never checked (PROBE8-DESIGN guardrail #2).
+// [PROBE8][SHADOW] shadow slot offset (compiled-time anchored, beside owner).
+const SHADOW_SLOT_OFF: usize = core::mem::offset_of!(Node, entry)
+    + core::mem::offset_of!(CowPageIndexEntry, shadow_owner);
+
 fn owner_check(val: usize) -> bool {
     if val == 0 { return false; }             // None / zero niche (I6 logged separately)
     if val == usize::MAX { return false; }    // Weak::new() sentinel whitelist (I4)

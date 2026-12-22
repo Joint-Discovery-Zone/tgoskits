@@ -125,23 +125,45 @@ struct CowPageIndexEntry {
     paddr: PhysAddr,
     size: usize,
     owner: CowPageIndexOwner,
+    // [PROBE8][SHADOW] P-SHADOW: last-legitimate-write shadow of the owner slot's
+    // raw first-8-bytes. Written ONLY by the legitimate owner write points below (in
+    // the same critical section), never by a foreign cross-domain writer, so a
+    // live-owner != shadow_owner mismatch at a read point proves a non-legitimate write.
+    shadow_owner: usize,
 }
 
 impl CowPageIndexEntry {
     fn pending(page: &Arc<PageObject>) -> Self {
-        Self {
+        let mut e = Self {
             paddr: page.frame().paddr(),
             size: page.frame().size(),
             owner: CowPageIndexOwner::Pending(page.clone()),
-        }
+            shadow_owner: 0,
+        };
+        e.shadow_owner = e.owner_raw();
+        e
+    }
+
+    // [PROBE8][SHADOW] raw first-8-bytes of the owner slot (same read as page_index.rs M2).
+    fn owner_raw(&self) -> usize {
+        unsafe { core::ptr::read(&self.owner as *const CowPageIndexOwner as *const usize) }
+    }
+
+    // [PROBE8][SHADOW] legitimate owner write: sync shadow in the same critical section.
+    fn replace_owner(&mut self, new: CowPageIndexOwner) -> CowPageIndexOwner {
+        self.shadow_owner = unsafe { core::ptr::read(&new as *const CowPageIndexOwner as *const usize) };
+        core::mem::replace(&mut self.owner, new)
     }
 
     fn published(page: &Arc<PageObject>) -> Self {
-        Self {
+        let mut e = Self {
             paddr: page.frame().paddr(),
             size: page.frame().size(),
             owner: CowPageIndexOwner::Published(Arc::downgrade(page)),
-        }
+            shadow_owner: 0,
+        };
+        e.shadow_owner = e.owner_raw();
+        e
     }
 
     fn end(&self) -> Option<usize> {
