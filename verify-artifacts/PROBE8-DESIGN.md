@@ -1,4 +1,6 @@
 # PROBE8-DESIGN — [IDXTREE] entry 槽校验扩展（纯设计，零代码零构建）
+<!-- 文档版本标注：§0-7 = 预研稿（commit 89eaaddf3，entry 槽）；§8-13 = 第二稿（commit d907f7ad8，signal [SLOTHANDLE]/写者抓捕器/实施边界/monomorphization 归并）。
+两稿同文档连续可读，实施者无需跨档；单文档不拆分。 -->
 
 > 状态：设计预研（probe8 设计预研派件）。实现属主 = fix-tlb2（page_index.rs 在途 WIP），本文不落任何代码。
 > 依据：NSPROXY-FIXTLB2-ADDENDUM.md §5（fix2-R6 残余单）、NSPROXY-PANIC-FORENSICS.md §11.5（[PUBCH] 教训）、PARKGEN-REAP-ANALYSIS.md §6（storm_delta 基准）、CONSISTENCY-REVIEW.md C1（签名消歧）。
