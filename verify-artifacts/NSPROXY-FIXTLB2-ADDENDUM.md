@@ -208,4 +208,75 @@
 7. **硬约束（判定前有效）**：soak phase-2 结束前任何人不得动内核源码——soak 每轮构建会捡走工作区改动污染 A/B；上述 5/6 修复实施均排在 10/10 判定点之后。
 
 ---
-【本节回填：phase-2 判定数据】
+
+---
+
+## 10. parkgen/RLIMIT 修复（判定点后实施，2026-12-22）
+
+> 判定点（pbg 验证线五臂+32 轮对照）之后实施，符合 §9.7 硬约束时间序。修复内容引用独立定罪文档，不复述论证。
+
+### 10.1 五 commit（zeionl/dsh-on-starryos）
+| commit | 内容 | 依据文档 |
+|--------|------|----------|
+| bfde070aa | PARKGEN #3：idle 粘滞定位（scheduler.rs:570-585） | PARKGEN-REAP-ANALYSIS.md 0833ccc06 |
+| cc14f01b3 | PARKGEN #1：收割吞吐 1→min(remaining,8)（deferred_work.rs:124-200 限额） | 同上 |
+| 0074202aa | PARKGEN #4：Unavailable requeue 缝隙上抛 producer（wait_queue.rs:328-332） | 同上 |
+| ae0508444 | park_sequence 初值 0x100（generation/sentinel 反撞，WAKESTATE §3.4 增量、草稿外） | WAKESTATE-LAYOUT-AUDIT.md |
+| 4c1166561 | RLIMIT：Rlimits::default() 填默认值，AX_RLIMIT_NPROC=8192+INIT_RLIMITS 对齐 | BGPIDS-UAF-ANALYSIS.md 646e4aa43 |
+
+- **T3 修复分工澄清（勘误）**：任务初始表述「写修复补丁（方向③）+ 验证回归」= nsproxy/CowPageIndex 内核域主线（三补丁+core.rs fix，§4），非 T3 bgpids 域——T3 bash jobs.c 双钳 hunk 属 **pbg 验证线（本线）bash 工程件**（+8/-2，已入 bash 5.3.3 fresh 树 jobs.c），T3 五臂即其验证载体（§11）。
+- **草稿→生效机械证明（留档口径）**：PARKGEN-IDX-RAID.md 1bbb071bc 草稿 = cc14f01b3+bfde070aa 应用后状态（`git apply -R --check` 双反向验证通过）；+2 行 idle 核对（parkgen-diff.txt:100）逐字一致（identity repair 透明）。park_sequence=草稿外增量（内容已在 parkgen-evidence-v5 记明）。**Git 历史与草稿补丁按各自 commit 引用**（R12 插桩/身份核对记录见 parkgen-evidence-v5_12/32-FIX-EVIDENCE.md 随 c229b8775 入库）。
+- **测量口径**：对照基线 0/5 为 parkgen 32 轮实测空口（非"CEN 口径 70%"）；parkgen 32 轮组分=16×fork200+16×mixed、每轮 build+run 900s（与 fix2/pbg 系列同构）。**CPUS=6**（dsh-start.sh -smp 6；此前冒烟 CPUS=4 为漏改脚本，勘误）；ABI=16（WAKESTATE 带点，koffi-sse 882b870da 起）。内核 bootstrap 明确边界：mmap 自由路径 COW do_wp_page 断言（axmm#70）修复不在本任务域。
+- parkgen 参照补丁=方案性（PARKGEN-REAP-ANALYSIS.md 系 pre-EFAULT/SLOTHANDLE 时代文本）；改动以工作区实测自审为准。
+
+### 10.2 Bash 侧工程件（BGPIDS 双钳）
+- fresh 树 bash-5.3 源 + bash53-001..003（PATCHLEVEL 3=5.3.3(1) 与 guest 同版本标识）+ jobs.c 双钳（>32768 钳 + lmaxchild<0 钳）。
+- musl 交叉构建 /opt/x86_64-linux-musl-cross（宿主 glibc 缺 musl-gcc 坑已绕过）；**--disable-readline --without-curses**（构建机无 readline/ncurses -dev 头且网络不通）——同构偏差仅涉交互行编辑，与 jobs.c/bgpids 路径零交集（lead 13:20 认可）。
+- 产物：/tmp/bgpids-src/bash-5.3.build/bash（868336B，动态链 musl libc.so，"Bash version 5.3.3(1) release" 字符串核验）→ rootfs `/bin/bash.fixed`（md5 81e8b4caad11）。
+
+## 11. T3 五臂验证（pbg 验证线）
+
+### 11.1 臂矩阵与口径
+| 臂 | 变体/负载 | bash | 内核 | ulimit | 期望 | 出处 |
+|----|-----------|------|------|--------|------|------|
+| A | runbook 原式（`for i in $(seq 200); do bash -c "true & wait" & done; wait`）×100 exec | 原 | 基线 | 无 | ≈100 崩 | RUNBOOK §T3 90/100 + phase-2 计划（A≈100） |
+| B | runbook + ulimit -u 100 ×100 | 原 | 基线 | 100 | 0 | workaround 验证（强变体） |
+| B' | runbookx40 内循环 ×5 exec（=200 风暴） | 原 | 基线 | 100 | 0 | workaround 长跑臂 |
+| C | runbook ×100 | **补丁** | 基线 | 无 | 0 | jobs.c 双钳（BGPIDS-FIX-BASH.patch） |
+| D | runbook ×100 | 原 | **pbg**（RLIMIT） | 无 | 0 + `ulimit -u`=8192 断言（单独成节） | Rlimits::default() 修复（4c1166561） |
+- 计数口径：崩溃=串口 `Segmentation fault` 计数（用户态 bash 崩，内核继续运行=exec 级计数语义）；内核 panic 关键词另计。历史 90/100 出处=SPEED-COW-REAP-FIX-REPORT.md:64（patch2 内核旧测量）与 RUNBOOK §T3。
+- 作废轮标注（口径纪律）：arm A 第 1 次启动（#!/bin/sh 版 t3arm.sh+debugfs 无执行位）作废；第 2 次（无执行位 T3_EXIT_126）作废；第 3 次起为有效轮。详见 pbg-rootfs-evidence.md 补记 2。
+
+### 11.2 结果
+（五臂跑完回填：各臂 exec 数、segfault 计数、panic 计数、D 臂 ulimit -u 断言值。）
+
+## 12. 证据保全与出处补遗（pbg 验证线）
+
+1. **rootfs 证据原件**：/tmp/pbg-baseline/rootfs.baseline.img md5=6784bc8dd100=**e2fsck -fy 前损坏版原件**（备份 12:13 先于 13:28 修复 ✓）；损坏特征原文（debugfs 首读报错）=「Inode bitmap checksum does not match bitmap while reading allocation bitmaps」「dump: Filesystem not open」；完整留证=verify-artifacts/pbg-rootfs-evidence.md（含 e2fsck 输出、装入回读 md5、早前同镜像 3 unattached inodes 分析引用、无 loop 容器环境事实）。
+2. **内核/环境口径**：A/B 内核=worktree /tmp/pbg-build@4c1166561 干净构建（md5 定妆），ESP 普通 cp 切换；rootfs 臂间 bash 切换=debugfs 离线写（无 loop 容器）；bin/bash 基线 md5=804291decc42、补丁 md5=81e8b4caad11、内核基线=2108ce4781e7。
+3. **pbg_rNN 32 轮对照组分声明**（报告头同款）：内核=pbg@4c1166561（PARKGEN 三件+park_sequence+RLIMIT，**不含** probe8 及任何探针）；bash=原 bash（rootfs 同 fix2 基线）；ulimit=无；轮组分=16×fork200+16×mixed、每轮 900s——与 fix2 基线（fix①②③ 内核+probe6/7 可选+当时环境）严格同构的为**轮组分**，内核差异=自变量本身（fix2=8/32 对照）。
+4. **本地工作区文件丢失事故（透明记录）**：2026-02-22 13:32-13:40 本地会话工作区（Windows 镜像）中我方写入的 verify-artifacts 文档（含本 ADDENDUM 13:13 重写版、pbg-rootfs-evidence.md、FORKSTORM-PANIC-TRIO-20261222.md、FORKSTORM-PARKGEN-PATCH-REVIEW.md、BGROUP-FAILSILENT.md）被外部同步/清理抹除；远端 /workspace/tgoskits/verify-artifacts/NSPROXY-FIXTLB2-ADDENDUM.md 保留至 §9 完整版（本文件），丢失部分=13:13 后的增补，已按上下文留档重建（§10-§12）。FORKSTORM-*/BGROUP-* 三份独立文档正文遗失，其结论已并入本文件 §5.5/§10 与 RETIRE-CLOSURE.md 引用链。**处置改律：交付物一律 remote_ssh_write 直落 /workspace/tgoskits/verify-artifacts/（远端=唯一真源），本地镜像只读。**
+5. 命名仲裁（lead 13:20）：**pbg_rNN=pbg 对照系列**（fix-tlb2 线，verify-artifacts/pbg_rNN_*）；**fix3_*=probe8 探针系列**（cow-reap 线）；两系列日志永不混淆。cow-reap P-SIG probe8 已 commit 194ba8a78（主树），与 pbg 内核（worktree 冻结）物理隔离。
+
+---
+
+## §11.4 parkgen-bgpids-fix 收官件（2026-07-23 08:10 北京时间 16:10，T3 六臂全收）
+
+**T3 六臂总表**（同框：语境/崩数/判读；详表与作废台账见 verify-artifacts/pbg_t3-ARMS-DATA.md）：
+
+| 臂 | 内核/bash | 语境 | 崩数 | 判读 |
+| --- | --- | --- | --- | --- |
+| A | 基线/原 | spawned storm owner ×100 | 106/100 次 | 基线≈100% 崩 |
+| A' | 基线/原 | 交互态 inline ×3 | 0/3 | 语境对照（bonus）：交互态不触发 |
+| B | 基线/原 | spawned+workaround 尝试 | 25+33 | 有效测量：workaround 结构性无效 |
+| B' | 基线/补丁 | runbookx40 耐久 ×5 | 0 | 补丁耐久通过 |
+| C | 基线/补丁 | spawned storm owner ×100 | **0/100** | **主判定点 ✓** |
+| D | pbg(RLIMIT)/原 | spawned storm owner ×100 | **0/100 + ulimit=8192** | **判定点 ✓（独立冗余路径）** |
+
+**双修复冗余**：补丁 bash（断「锚4」环）与 RLIMIT 内核播种（断「值域」环）各自独立封死崩溃路径；生产双打，次序任意。
+
+**作废/有效台账（6 启）**：①A attempt1 裸 wrapper=作废 ②A attempt2/3 引号破断=作废 ③probe3 fold-sweep=作废但换题成功（CPU-APIC 引导链断）④probe8 批跑=作废（同断）⑤B 两轮 wrapper-内 ulimit=**有效测量**（口径修正：workaround 失效证据非作废）⑥D 首跑=作废（ESP swap 错层实跑旧内核+标记回显撞车；D2 重跑收数）。
+
+**Linux parity issue（遗留）**：StarryOS spawn 的 rlimit 不继承父进程值（基线 {0,0}；pbg=固定播种 8192=默认值域而非继承语义）；Linux fork/spawn=子进程继承父 rlimits。「spawn 继承父 rlimits」另立 issue。
+
+**判别文章**：verify-artifacts/BGPIDS-CONTEXT-SOULFIND.md（同文件名五异构考古/语境三维度/probe3+A'+B+D2 判别链/双修复冗余/probe8 缺口闭环）。
