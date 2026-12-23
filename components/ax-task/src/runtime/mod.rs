@@ -7,6 +7,7 @@ use crate::runtime::cpu::{IrqGuardToken, PreemptGuardToken};
 
 pub(crate) mod clock;
 mod handle;
+pub(crate) mod idle_telemetry;
 mod interface;
 
 pub use interface::*;

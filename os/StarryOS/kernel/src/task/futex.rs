@@ -184,6 +184,29 @@ const WAIT_QUEUED: u8 = 2;
 const WAIT_WOKEN: u8 = 3;
 const WAIT_CANCELLED: u8 = 4;
 
+/// Outcome of the cancellation side of the `WAIT_QUEUED` phase election.
+///
+/// [`ThreadWaitState::mark_cancelled`] and [`ThreadWaitState::mark_woken`]
+/// both transition `WAIT_QUEUED` with a CAS, so exactly one side retires
+/// the generation. A cancellation that loses must report
+/// [`WaiterCancellation::AlreadyWoken`] so the caller completes the wait as
+/// woken: the winning waker has already counted and queued its wake, and
+/// reporting the wait as cancelled would silently drop it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum WaiterCancellation {
+    /// This caller retired the generation as cancelled.
+    Cancelled,
+    /// A waker had already elected this generation.
+    AlreadyWoken,
+}
+
+impl WaiterCancellation {
+    /// Whether a waker had already elected the generation.
+    fn woken_by_waker(self) -> bool {
+        self == Self::AlreadyWoken
+    }
+}
+
 /// Generation-bearing wait state embedded in every Starry thread.
 ///
 /// Queue entries retain a checked [`UserTaskRef`], so this storage cannot be
@@ -254,17 +277,23 @@ impl ThreadWaitState {
                 .is_ok()
     }
 
-    fn mark_cancelled(&self, generation: u64) -> bool {
-        self.is_generation(generation)
-            && self
-                .phase
-                .compare_exchange(
-                    WAIT_QUEUED,
-                    WAIT_CANCELLED,
-                    AtomicOrdering::AcqRel,
-                    AtomicOrdering::Acquire,
-                )
-                .is_ok()
+    /// Retires the wait `generation` as cancelled, reporting the phase
+    /// election against [`ThreadWaitState::mark_woken`].
+    fn mark_cancelled(&self, generation: u64) -> WaiterCancellation {
+        if !self.is_generation(generation) {
+            return WaiterCancellation::Cancelled;
+        }
+        match self.phase.compare_exchange(
+            WAIT_QUEUED,
+            WAIT_CANCELLED,
+            AtomicOrdering::AcqRel,
+            AtomicOrdering::Acquire,
+        ) {
+            Ok(_) => WaiterCancellation::Cancelled,
+            Err(WAIT_WOKEN) => WaiterCancellation::AlreadyWoken,
+            // A concurrent cancellation already retired this generation.
+            Err(_) => WaiterCancellation::Cancelled,
+        }
     }
 
     fn finish(&self, generation: u64) {
@@ -514,16 +543,25 @@ impl WaitQueue {
             if let Some(deadline) = deadline
                 && let Err(error) = park.arm_deadline(deadline)
             {
-                let park_result = park.cancel().map_err(map_park_error);
-                let _ = Self::cancel_waiter(self, &task, generation);
-                park_result?;
+                let outcome = Self::cancel_waiter(self, &task, generation);
+                if outcome.woken_by_waker() {
+                    task.as_thread().wait_state().finish(generation);
+                    // The waker already counted this wake; deliver it even
+                    // if the prepared park cannot be cancelled below.
+                    let _ = park.cancel().map_err(map_park_error);
+                    return Ok(true);
+                }
+                park.cancel().map_err(map_park_error)?;
                 return Err(map_park_error(error).into());
             }
 
             let resume = match park.commit() {
                 Ok(resume) => resume,
                 Err(error) => {
-                    let _ = Self::cancel_waiter(self, &task, generation);
+                    if Self::cancel_waiter(self, &task, generation).woken_by_waker() {
+                        task.as_thread().wait_state().finish(generation);
+                        return Ok(true);
+                    }
                     return Err(map_park_error(error).into());
                 }
             };
@@ -531,23 +569,25 @@ impl WaitQueue {
                 task.as_thread().wait_state().finish(generation);
                 return Ok(true);
             }
-            if task.interrupted() {
-                if !Self::cancel_waiter(self, &task, generation) {
+            if task.take_interrupt() {
+                if Self::cancel_waiter(self, &task, generation).woken_by_waker() {
+                    task.as_thread().wait_state().finish(generation);
                     return Ok(true);
                 }
-                let _ = task.take_interrupt();
                 return Err(FutexAccessError::Operation(crate::Errno::EINTR).into());
             }
             if resume.deadline_expired()
                 || deadline.is_some_and(|deadline| scheduler_monotonic_now().reached(deadline))
             {
-                if !Self::cancel_waiter(self, &task, generation) {
+                if Self::cancel_waiter(self, &task, generation).woken_by_waker() {
+                    task.as_thread().wait_state().finish(generation);
                     return Ok(true);
                 }
                 return Err(FutexAccessError::Operation(crate::Errno::ETIMEDOUT).into());
             }
             if park_disposition_requires_condition_recheck(resume.disposition()) {
-                if !Self::cancel_waiter(self, &task, generation) {
+                if Self::cancel_waiter(self, &task, generation).woken_by_waker() {
+                    task.as_thread().wait_state().finish(generation);
                     return Ok(true);
                 }
                 return Err(FutexWaitError::SchedulerNotification);
@@ -562,15 +602,16 @@ impl WaitQueue {
                     task.as_thread().wait_state().finish(generation);
                     return Ok(true);
                 }
-                CurrentParkStart::Notified if task.interrupted() => {
-                    if !Self::cancel_waiter(self, &task, generation) {
+                CurrentParkStart::Notified if task.take_interrupt() => {
+                    if Self::cancel_waiter(self, &task, generation).woken_by_waker() {
+                        task.as_thread().wait_state().finish(generation);
                         return Ok(true);
                     }
-                    let _ = task.take_interrupt();
                     return Err(FutexAccessError::Operation(crate::Errno::EINTR).into());
                 }
                 CurrentParkStart::Notified => {
-                    if !Self::cancel_waiter(self, &task, generation) {
+                    if Self::cancel_waiter(self, &task, generation).woken_by_waker() {
+                        task.as_thread().wait_state().finish(generation);
                         return Ok(true);
                     }
                     let deadline_expired = deadline
@@ -611,16 +652,19 @@ impl WaitQueue {
         }
     }
 
-    /// Cancels a queued waiter and returns `false` if a concurrent wake already
-    /// won the `WAIT_QUEUED -> WAIT_WOKEN` transition.
-    fn cancel_waiter(queue: &Self, task: &UserTaskRef, generation: u64) -> bool {
+    /// Cancels the published waiter for `generation`, reporting whether a
+    /// waker had already elected it. See [`cancel_futex_waiter`]: the woken
+    /// case is finished as woken by the caller.
+    fn cancel_waiter(queue: &Self, task: &UserTaskRef, generation: u64) -> WaiterCancellation {
         let state = task.as_thread().wait_state();
-        let cancelled = state.mark_cancelled(generation);
-        if cancelled && !state.remove_from_current_queue(task, generation) {
+        let outcome = state.mark_cancelled(generation);
+        if !state.remove_from_current_queue(task, generation) {
             queue.remove_waiter(task, generation);
         }
-        state.finish(generation);
-        cancelled
+        if outcome == WaiterCancellation::Cancelled {
+            state.finish(generation);
+        }
+        outcome
     }
 
     fn begin_repark(
@@ -629,18 +673,24 @@ impl WaitQueue {
         generation: u64,
     ) -> Result<CurrentParkStart, FutexAccessError> {
         Self::begin_repark_with(scheduler::thread::current::begin_current_park, || {
-            let _ = Self::cancel_waiter(self, task, generation);
+            Self::cancel_waiter(self, task, generation)
         })
     }
 
     fn begin_repark_with(
         begin: impl FnOnce() -> Result<CurrentParkStart, scheduler::thread::TaskError>,
-        cleanup: impl FnOnce(),
+        cleanup: impl FnOnce() -> WaiterCancellation,
     ) -> Result<CurrentParkStart, FutexAccessError> {
         match begin() {
             Ok(start) => Ok(start),
             Err(error) => {
-                cleanup();
+                // A waker may have elected this generation while park setup
+                // failed. Surface the sticky notification so the caller's
+                // `Notified if is_woken` arm completes the wait as woken
+                // instead of dropping an already counted wake.
+                if cleanup().woken_by_waker() {
+                    return Ok(CurrentParkStart::Notified);
+                }
                 Err(map_park_error(error))
             }
         }
@@ -1150,16 +1200,25 @@ impl ResolvedFutex<'_> {
             if let Some(deadline) = scheduler_deadline
                 && let Err(error) = park.arm_deadline(deadline)
             {
-                let park_result = park.cancel().map_err(map_park_error);
-                let _ = cancel_futex_waiter(&task, generation);
-                park_result?;
+                let outcome = cancel_futex_waiter(&task, generation);
+                if outcome.woken_by_waker() {
+                    task.as_thread().wait_state().finish(generation);
+                    // The waker already counted this wake; deliver it even
+                    // if the prepared park cannot be cancelled below.
+                    let _ = park.cancel().map_err(map_park_error);
+                    return Ok(true);
+                }
+                park.cancel().map_err(map_park_error)?;
                 return Err(map_park_error(error).into());
             }
 
             let resume = match park.commit() {
                 Ok(resume) => resume,
                 Err(error) => {
-                    let _ = cancel_futex_waiter(&task, generation);
+                    if cancel_futex_waiter(&task, generation).woken_by_waker() {
+                        task.as_thread().wait_state().finish(generation);
+                        return Ok(true);
+                    }
                     return Err(map_park_error(error).into());
                 }
             };
@@ -1167,22 +1226,24 @@ impl ResolvedFutex<'_> {
                 task.as_thread().wait_state().finish(generation);
                 return Ok(true);
             }
-            if task.interrupted() {
-                if !cancel_futex_waiter(&task, generation) {
+            if task.take_interrupt() {
+                if cancel_futex_waiter(&task, generation).woken_by_waker() {
+                    task.as_thread().wait_state().finish(generation);
                     return Ok(true);
                 }
-                let _ = task.take_interrupt();
                 return Err(FutexAccessError::Operation(crate::Errno::EINTR).into());
             }
             if deadline.is_some_and(|deadline| deadline.lag().is_some()) {
-                if !cancel_futex_waiter(&task, generation) {
+                if cancel_futex_waiter(&task, generation).woken_by_waker() {
+                    task.as_thread().wait_state().finish(generation);
                     return Ok(true);
                 }
                 return Err(FutexAccessError::Operation(crate::Errno::ETIMEDOUT).into());
             }
             clock_changed |= clock_waiter.as_mut().is_some_and(WallClockWaiter::refresh);
             if !clock_changed && park_disposition_requires_condition_recheck(resume.disposition()) {
-                if !cancel_futex_waiter(&task, generation) {
+                if cancel_futex_waiter(&task, generation).woken_by_waker() {
+                    task.as_thread().wait_state().finish(generation);
                     return Ok(true);
                 }
                 return Err(FutexWaitError::SchedulerNotification);
@@ -1198,11 +1259,11 @@ impl ResolvedFutex<'_> {
                         task.as_thread().wait_state().finish(generation);
                         return Ok(true);
                     }
-                    Ok(CurrentParkStart::Notified) if task.interrupted() => {
-                        if !cancel_futex_waiter(&task, generation) {
+                    Ok(CurrentParkStart::Notified) if task.take_interrupt() => {
+                        if cancel_futex_waiter(&task, generation).woken_by_waker() {
+                            task.as_thread().wait_state().finish(generation);
                             return Ok(true);
                         }
-                        let _ = task.take_interrupt();
                         return Err(FutexAccessError::Operation(crate::Errno::EINTR).into());
                     }
                     Ok(CurrentParkStart::Notified) => {
@@ -1216,7 +1277,8 @@ impl ResolvedFutex<'_> {
                             // already queued wait after userspace changed the word.
                             continue;
                         }
-                        if !cancel_futex_waiter(&task, generation) {
+                        if cancel_futex_waiter(&task, generation).woken_by_waker() {
+                            task.as_thread().wait_state().finish(generation);
                             return Ok(true);
                         }
                         let deadline_expired =
@@ -1254,7 +1316,10 @@ impl ResolvedFutex<'_> {
                         break park;
                     }
                     Err(error) => {
-                        let _ = cancel_futex_waiter(&task, generation);
+                        if cancel_futex_waiter(&task, generation).woken_by_waker() {
+                            task.as_thread().wait_state().finish(generation);
+                            return Ok(true);
+                        }
                         return Err(map_park_error(error).into());
                     }
                 }
@@ -1438,16 +1503,19 @@ impl ResolvedFutex<'_> {
     }
 }
 
-/// Cancels a queued futex waiter and returns `false` if a concurrent wake
-/// already won the `WAIT_QUEUED -> WAIT_WOKEN` transition.
-fn cancel_futex_waiter(task: &UserTaskRef, generation: u64) -> bool {
+/// Cancels the published waiter for `generation`, reporting whether a waker
+/// had already elected it. Only the caller-retired case finishes the
+/// generation here: the woken case is finished as woken by the caller, so a
+/// wake that `FUTEX_WAKE` already counted is never discarded as a
+/// cancellation.
+fn cancel_futex_waiter(task: &UserTaskRef, generation: u64) -> WaiterCancellation {
     let state = task.as_thread().wait_state();
-    let cancelled = state.mark_cancelled(generation);
-    if cancelled {
-        let _ = state.remove_from_current_queue(task, generation);
+    let outcome = state.mark_cancelled(generation);
+    let _ = state.remove_from_current_queue(task, generation);
+    if outcome == WaiterCancellation::Cancelled {
+        state.finish(generation);
     }
-    state.finish(generation);
-    cancelled
+    outcome
 }
 
 fn collect_futex_wakes(
@@ -1597,8 +1665,401 @@ pub(crate) fn resolve_futex_for_process_teardown(
     ResolvedFutex { key, domain }
 }
 
+#[cfg(axtest)]
+fn empty_wake_op_leaves_fixed_buckets_empty_for_test() -> bool {
+    let domain = Arc::new(FutexDomain::new_private());
+    let source = ResolvedFutex {
+        key: FutexKey::Private {
+            mm_generation: domain.generation(),
+            address: 0x1000,
+        },
+        domain: FutexDomainAccess::Private(Cow::Owned(domain.clone())),
+    };
+    let target = ResolvedFutex {
+        key: FutexKey::Private {
+            mm_generation: domain.generation(),
+            address: 0x2000,
+        },
+        domain: FutexDomainAccess::Private(Cow::Owned(domain.clone())),
+    };
+    assert_eq!(source.wake_op(0, &target, 0, || Ok(false)), Ok(0));
+    domain
+        .buckets
+        .iter()
+        .all(|bucket| bucket.waiters.lock().is_empty())
+}
+
+#[cfg(axtest)]
+fn futex_nofault_failure_is_transactional_for_test() -> bool {
+    let wait_queue = WaitQueue::new();
+    let wait_result = wait_queue.wait_if_with_cleanup_nofault_with_task(
+        || panic!("a failed nofault condition must not clone a user task"),
+        u32::MAX,
+        None,
+        None,
+        || Err(FutexAccessError::UserFault),
+    );
+    if wait_result != Err(FutexWaitError::Access(FutexAccessError::UserFault))
+        || !wait_queue.inner.lock().queue.is_empty()
+    {
+        return false;
+    }
+
+    let domain = Arc::new(FutexDomain::new_private());
+    let source = ResolvedFutex {
+        key: FutexKey::Private {
+            mm_generation: domain.generation(),
+            address: 0x1000,
+        },
+        domain: FutexDomainAccess::Private(Cow::Owned(domain.clone())),
+    };
+    let target = ResolvedFutex {
+        key: FutexKey::Private {
+            mm_generation: domain.generation(),
+            address: 0x2000,
+        },
+        domain: FutexDomainAccess::Private(Cow::Owned(domain.clone())),
+    };
+
+    if source.wake_op(1, &target, 1, || Err(FutexAccessError::UserFault))
+        != Err(FutexAccessError::UserFault)
+        || source.requeue_to(&target, 1, u32::MAX, 1, || Err(FutexAccessError::Retry))
+            != Err(FutexAccessError::Retry)
+    {
+        return false;
+    }
+
+    domain.buckets.iter().all(|bucket| {
+        bucket
+            .waiters
+            .try_lock()
+            .is_some_and(|waiters| waiters.is_empty())
+    })
+}
+
+#[cfg(axtest)]
+fn futex_keys_follow_mm_and_backing_identity_for_test() -> bool {
+    let first_mm = FutexDomain::new_private();
+    let second_mm = FutexDomain::new_private();
+    let first = FutexKey::Private {
+        mm_generation: first_mm.generation(),
+        address: 0x1000,
+    };
+    let same_mm = FutexKey::Private {
+        mm_generation: first_mm.generation(),
+        address: 0x1000,
+    };
+    let other_mm = FutexKey::Private {
+        mm_generation: second_mm.generation(),
+        address: 0x1000,
+    };
+    let make_shared = || {
+        let start = VirtAddr::from(0x1000);
+        let object = Arc::new(crate::mm::SharedMemoryObject::allocate(0x1000, 0x1000).unwrap());
+        let operation = crate::mm::MappingOperation::new_shared(start, object);
+        FutexKey::Shared {
+            identity: operation.shared_futex_identity(start + 0x20).unwrap(),
+        }
+    };
+    let same_file = make_shared();
+    let alias = same_file.clone();
+    let different_file = make_shared();
+
+    first.same(&same_mm)
+        && !first.same(&other_mm)
+        && same_file.same(&alias)
+        && !same_file.same(&different_file)
+}
+
+#[cfg(axtest)]
+fn false_wait_condition_short_circuits_for_test() -> bool {
+    let queue = WaitQueue::new();
+    queue.wait_if_with_cleanup_nofault_with_task(
+        || panic!("false futex condition attempted to clone a user task"),
+        u32::MAX,
+        None,
+        None,
+        || Ok(false),
+    ) == Ok(false)
+}
+
+#[cfg(axtest)]
+fn park_prepare_error_cleans_waiter_for_test() -> bool {
+    let linked = AtomicUsize::new(1);
+    let result = WaitQueue::begin_repark_with(
+        || Err(scheduler::thread::TaskError::RuntimeFailure(0x4655_5458)),
+        || {
+            linked.store(0, AtomicOrdering::Release);
+            WaiterCancellation::Cancelled
+        },
+    );
+    result.is_err() && linked.load(AtomicOrdering::Acquire) == 0
+}
+
+#[cfg(axtest)]
+fn waiter_reservation_failure_is_transactional_for_test() -> bool {
+    let bucket = FutexBucket::new();
+    let reservation = bucket.reserve_waiter();
+    let mut waiters = bucket.waiters.lock();
+    let result = reserve_waiter_slot(&mut waiters, usize::MAX);
+    let queue_is_empty = waiters.is_empty();
+    drop(waiters);
+    drop(reservation);
+    result == Err(FutexAccessError::Operation(crate::Errno::ENOMEM))
+        && queue_is_empty
+        && !bucket.has_pending_waiters()
+}
+
+#[cfg(axtest)]
+fn futex_publication_guard_is_transactional_for_test() -> bool {
+    use alloc::{string::String, sync::Arc, vec::Vec};
+
+    use crate::{
+        namespace::NsProxy,
+        task::{
+            PidReservation, PidReservationKind, Process, ProcessData, ProcessDataInit,
+            ProcessImage, ROOT_PID_NS, Tgid, Tid, TidNumber, Thread, UserThreadOptions,
+            prepare_user_thread,
+        },
+    };
+
+    let reservation = PidReservation::reserve(&ROOT_PID_NS, PidReservationKind::ProcessLeader)
+        .expect("futex publication probe must reserve a test identity");
+    let identity = reservation.identity();
+    let tid = identity
+        .acquire_role::<Tid>()
+        .expect("futex publication probe must reserve a TID");
+    let tgid = identity
+        .acquire_role::<Tgid>()
+        .expect("futex publication probe must reserve a TGID");
+    let mut aspace = crate::mm::new_user_aspace_empty().expect("test MM must be allocated");
+    crate::mm::copy_from_kernel(&mut aspace).expect("test MM must retain kernel mappings");
+    let mm = crate::mm::MmHandle::from_arc(Arc::new(crate::sync::Mutex::new(aspace)))
+        .expect("test MM identity must be unique");
+    let parent = TidNumber::from(identity.root_number());
+    let process = ProcessData::new(
+        Process::new_for_axtest(identity.clone()),
+        identity.clone(),
+        tgid,
+        ProcessDataInit::new(
+            ProcessImage::new(
+                String::new(),
+                Arc::new(Vec::new()),
+                Arc::new(Vec::new()),
+                Vec::new(),
+                String::from("/"),
+                String::from("/"),
+            ),
+            mm,
+            Arc::default(),
+            NsProxy::new_root(),
+            None,
+            parent,
+        ),
+    );
+    let thread = Thread::new(
+        identity,
+        tid,
+        process,
+        None,
+        Default::default(),
+        scope_local::Scope::new(),
+    )
+    .expect("futex publication probe must create a test thread");
+
+    FUTEX_PUBLICATION_PROBE.store(FUTEX_PUBLICATION_PROBE_ARMED, AtomicOrdering::Release);
+    let task = prepare_user_thread(
+        || {
+            let task = crate::task::current_user_task();
+            let context = FutexContext::new(&task);
+            let resolved = context.resolve(0x1000, FutexKeyMode::Private);
+            let wait_result = resolved.wait_nofault_until(&task, u32::MAX, None, || Ok(true));
+            let (_, bucket) = resolved.domain.domain().bucket(&resolved.key);
+            let queue_empty = bucket.waiters.lock().is_empty();
+            let probe = FUTEX_PUBLICATION_PROBE.load(AtomicOrdering::Acquire);
+            let clean = !bucket.has_pending_waiters();
+            let passed = probe == FUTEX_PUBLICATION_PROBE_GUARDED
+                && matches!(wait_result, Err(FutexWaitError::SchedulerNotification))
+                && queue_empty
+                && clean;
+            FUTEX_PUBLICATION_PROBE.store(
+                if passed {
+                    FUTEX_PUBLICATION_PROBE_PASSED
+                } else {
+                    FUTEX_PUBLICATION_PROBE_FAILED
+                },
+                AtomicOrdering::Release,
+            );
+        },
+        thread,
+        UserThreadOptions::new("futex-publication-probe")
+            .expect("futex publication probe must create a task name"),
+    )
+    .expect("futex publication probe must prepare a task")
+    .stage()
+    .expect("futex publication probe must stage a task")
+    .activate();
+    let _exit_code = task.join();
+    drop(reservation);
+    FUTEX_PUBLICATION_PROBE.load(AtomicOrdering::Acquire) == FUTEX_PUBLICATION_PROBE_PASSED
+}
+
+#[cfg(axtest)]
+fn park_notification_rechecks_condition_for_test() -> bool {
+    matches!(
+        classify_park_notification(false, false),
+        Ok(ParkNotificationAction::RecheckCondition)
+    ) && classify_park_notification(true, false)
+        == Err(FutexAccessError::Operation(crate::Errno::EINTR))
+        && classify_park_notification(false, true)
+            == Err(FutexAccessError::Operation(crate::Errno::ETIMEDOUT))
+        && matches!(
+            finish_infallible_wait(Err(FutexWaitError::SchedulerNotification)),
+            Ok(false)
+        )
+        && park_disposition_requires_condition_recheck(CurrentParkDisposition::NotifiedBeforeBlock)
+        && !park_disposition_requires_condition_recheck(CurrentParkDisposition::BlockedAndResumed)
+}
 #[cfg(all(test, axtest))]
 mod axtests;
 
 #[cfg(all(test, not(axtest)))]
 mod tests;
+
+#[cfg(all(test, not(axtest)))]
+mod wake_ordering_tests {
+    use loom::{
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering, fence},
+        },
+        thread,
+    };
+
+    // The wake_q store/load litmus: a coalesced selector must not be paired
+    // with a drainer that misses the state published before that selection.
+    #[test]
+    fn coalesced_wake_observes_published_state() {
+        loom::model(|| {
+            let linked = Arc::new(AtomicBool::new(true));
+            let wakeable = Arc::new(AtomicBool::new(false));
+            let selector = {
+                let linked = linked.clone();
+                let wakeable = wakeable.clone();
+                thread::spawn(move || {
+                    wakeable.store(true, Ordering::Release);
+                    fence(Ordering::SeqCst);
+                    linked
+                        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                        .is_err()
+                })
+            };
+            let drainer = thread::spawn(move || {
+                linked.store(false, Ordering::Release);
+                fence(Ordering::SeqCst);
+                wakeable.load(Ordering::Acquire)
+            });
+            let coalesced = selector.join().unwrap();
+            let observed = drainer.join().unwrap();
+            assert!(
+                !coalesced || observed,
+                "coalesced wake missed the published wait state"
+            );
+        });
+    }
+}
+
+#[cfg(all(test, not(axtest)))]
+mod wait_phase_election_tests {
+    use super::*;
+
+    // Deterministic interleavings of the WAIT_QUEUED phase election between
+    // `mark_woken` (queue-locked wake selection) and `mark_cancelled`
+    // (timeout/interrupt/recheck teardown). Exactly one side may retire the
+    // generation, and a cancellation that loses must report the delivered
+    // wake so the wait completes as woken instead of dropping it.
+
+    #[test]
+    fn waker_election_beats_late_cancellation() {
+        let state = ThreadWaitState::new();
+        let Ok(generation) = state.begin(None) else {
+            panic!("a fresh wait state must begin a generation")
+        };
+        assert!(
+            state.mark_woken(generation),
+            "the waker must elect the queued generation"
+        );
+        assert_eq!(
+            state.mark_cancelled(generation),
+            WaiterCancellation::AlreadyWoken,
+            "a cancel arriving after the wake must report the delivered wake"
+        );
+        assert!(state.is_woken(generation));
+        // Finish-as-woken: exactly one finish retires the generation.
+        state.finish(generation);
+    }
+
+    #[test]
+    fn cancellation_election_beats_late_wake() {
+        let state = ThreadWaitState::new();
+        let Ok(generation) = state.begin(None) else {
+            panic!("a fresh wait state must begin a generation")
+        };
+        assert_eq!(
+            state.mark_cancelled(generation),
+            WaiterCancellation::Cancelled
+        );
+        assert!(
+            !state.mark_woken(generation),
+            "a wake after cancellation must not resurrect the wait"
+        );
+        state.finish(generation);
+    }
+
+    #[test]
+    fn stale_generation_cancellation_cannot_cancel_a_new_wait() {
+        let state = ThreadWaitState::new();
+        let Ok(stale) = state.begin(None) else {
+            panic!("a fresh wait state must begin a generation")
+        };
+        assert_eq!(state.mark_cancelled(stale), WaiterCancellation::Cancelled);
+        state.finish(stale);
+        let Ok(fresh) = state.begin(None) else {
+            panic!("the wait state must begin a second generation")
+        };
+        assert_eq!(
+            state.mark_cancelled(stale),
+            WaiterCancellation::Cancelled,
+            "a stale cancel must not report the fresh generation as woken"
+        );
+        assert!(
+            state.mark_woken(fresh),
+            "the fresh generation must still elect"
+        );
+        state.finish(fresh);
+    }
+
+    #[test]
+    fn park_prepare_error_surfaces_woken_waiter() {
+        // begin_repark_with must map a lost election to the sticky
+        // notification so the caller's `Notified if is_woken` arm finishes the
+        // generation as woken instead of reporting the park failure.
+        let result = WaitQueue::begin_repark_with(
+            || Err(scheduler::thread::TaskError::RuntimeFailure(0x4655_5458)),
+            || WaiterCancellation::AlreadyWoken,
+        );
+        assert!(
+            matches!(result, Ok(CurrentParkStart::Notified)),
+            "an already-woken wait must surface the sticky notification"
+        );
+    }
+
+    #[test]
+    fn park_prepare_error_reports_cancellation() {
+        let result = WaitQueue::begin_repark_with(
+            || Err(scheduler::thread::TaskError::RuntimeFailure(0x4655_5458)),
+            || WaiterCancellation::Cancelled,
+        );
+        assert!(result.is_err(), "a cancelled wait reports the park error");
+    }
+}
