@@ -160,7 +160,7 @@ def run_round(rnd, variant):
 
 def main():
     log("FIX6 SOAK start max_rounds=%d round_timeout=%d" % (SOAK_MAX_ROUNDS, ROUND_TIMEOUT))
-    for rnd in range(7, 14):
+    for rnd in range(1, 13):
         # fix5: fork200-heavy (3/3 HITs so far were fork200 rounds)
         variant = 'mixed' if (rnd % 3 == 0) else 'fork200'
         try:
@@ -168,7 +168,7 @@ def main():
         except Exception as e:
             log("ROUND %d EXC %s" % (rnd, e))
         time.sleep(5)
-    log("FIX5 SOAK complete")
+    log("FIX6 SOAK complete")
 
 if __name__ == '__main__':
     main()
