@@ -261,7 +261,9 @@ pub fn flush_tlb_range_all_cpus(start: VirtAddr, size: usize) -> Result<(), TlbS
         .checked_shl(current_cpu as u32)
         .ok_or(TlbShootdownError::Platform)?;
     let cpu_mask = KERNEL_TLB_READY_CPUS.load(Ordering::Acquire) | current_bit;
-    flush_tlb_range_on_cpus_with(&AxHalTlbShootdown, cpu_mask, start, size)
+    // Callers of the all-CPU entry point carry no range classification, so it
+    // conservatively keeps the instruction-fetch serialization.
+    flush_tlb_range_on_cpus_with(&AxHalTlbShootdown, cpu_mask, start, size, true)
 }
 
 /// Flushes a TLB range on the CPUs selected by `cpu_mask`.
@@ -269,14 +271,29 @@ pub fn flush_tlb_range_all_cpus(start: VirtAddr, size: usize) -> Result<(), TlbS
 /// Bit `n` targets logical CPU `n`. Every selected CPU must be online. An
 /// offline target is rejected before any invalidation is performed so callers
 /// cannot acknowledge an address-space receipt for a CPU that did not flush.
+pub fn flush_tlb_range_on_cpus_exec_related(
+    cpu_mask: usize,
+    start: VirtAddr,
+    size: usize,
+    exec_related: bool,
+) -> Result<(), TlbShootdownError> {
+    #[cfg(feature = "ipi")]
+    let _guard = ax_sync::PreemptGuard::new();
+    flush_tlb_range_on_cpus_with(&AxHalTlbShootdown, cpu_mask, start, size, exec_related)
+}
+
+/// Flushes a TLB range on the CPUs selected by `cpu_mask`.
+///
+/// Legacy three-argument entry point kept for callers that carry no range
+/// classification (including out-of-tree callers). It conservatively keeps
+/// the instruction-fetch serialization, matching the pre-classification
+/// behavior.
 pub fn flush_tlb_range_on_cpus(
     cpu_mask: usize,
     start: VirtAddr,
     size: usize,
 ) -> Result<(), TlbShootdownError> {
-    #[cfg(feature = "ipi")]
-    let _guard = ax_sync::PreemptGuard::new();
-    flush_tlb_range_on_cpus_with(&AxHalTlbShootdown, cpu_mask, start, size)
+    flush_tlb_range_on_cpus_exec_related(cpu_mask, start, size, true)
 }
 
 /// Flushes every address translation on the CPUs selected by `cpu_mask`.
@@ -287,7 +304,9 @@ pub fn flush_tlb_range_on_cpus(
 /// the same synchronous shootdown protocol, so timeout/offline/unsupported
 /// errors remain observable.
 pub fn flush_tlb_all_on_cpus(cpu_mask: usize) -> Result<(), TlbShootdownError> {
-    flush_tlb_range_on_cpus(cpu_mask, VirtAddr::from(0), usize::MAX)
+    // A full flush has no finite range to classify, so it conservatively
+    // keeps the instruction-fetch serialization.
+    flush_tlb_range_on_cpus_exec_related(cpu_mask, VirtAddr::from(0), usize::MAX, true)
 }
 
 trait TlbShootdown {
@@ -300,8 +319,9 @@ trait TlbShootdown {
         cpu_id: usize,
         start: VirtAddr,
         size: usize,
+        exec_related: bool,
     ) -> Result<(), TlbShootdownError>;
-    fn flush_local(&self, start: VirtAddr, size: usize);
+    fn flush_local(&self, start: VirtAddr, size: usize, exec_related: bool);
 }
 
 struct AxHalTlbShootdown;
@@ -331,12 +351,14 @@ impl TlbShootdown for AxHalTlbShootdown {
         cpu_id: usize,
         start: VirtAddr,
         size: usize,
+        exec_related: bool,
     ) -> Result<(), TlbShootdownError> {
         #[cfg(feature = "ipi")]
         {
             let arg = FlushRangeArg {
                 start: start.as_usize(),
                 size,
+                exec_related,
             };
             let arg_ptr = &arg as *const FlushRangeArg as *mut ();
             unsafe {
@@ -355,13 +377,23 @@ impl TlbShootdown for AxHalTlbShootdown {
         }
         #[cfg(not(feature = "ipi"))]
         {
-            let _ = (cpu_id, start, size);
+            let _ = (cpu_id, start, size, exec_related);
             Err(TlbShootdownError::Unsupported)
         }
     }
 
-    fn flush_local(&self, start: VirtAddr, size: usize) {
+    fn flush_local(&self, start: VirtAddr, size: usize, exec_related: bool) {
         crate::KernelMmu::flush_tlb_range(start, size);
+        // invlpg invalidates the translation but not instructions already
+        // fetched into the pipeline or the uop cache. Serialize instruction
+        // fetch so cross-modifying code cannot resume from stale decoded
+        // bytes after the permission change (x86_64: compiler_fence + cpuid).
+        // mm-ab fix2: a data-only range never carried executable bytes, so it
+        // skips this serialization; the translation invalidation above stays
+        // unconditional.
+        if exec_related {
+            flush_icache_all();
+        }
     }
 }
 
@@ -370,6 +402,7 @@ fn flush_tlb_range_on_cpus_with(
     cpu_mask: usize,
     start: VirtAddr,
     size: usize,
+    exec_related: bool,
 ) -> Result<(), TlbShootdownError> {
     // Publish the initiating CPU's PTE writes before any local invalidation or
     // remote IPI. In particular, an AArch64 DSB executed by the remote CPU
@@ -386,18 +419,20 @@ fn flush_tlb_range_on_cpus_with(
         }
     }
     if current_cpu < usize::BITS as usize && cpu_mask & (1usize << current_cpu) != 0 {
-        runtime.flush_local(start, size);
+        runtime.flush_local(start, size, exec_related);
     }
     for cpu_id in 0..runtime.cpu_count() {
         let selected = cpu_id < usize::BITS as usize && cpu_mask & (1usize << cpu_id) != 0;
         if !selected || cpu_id == current_cpu {
             continue;
         }
-        if let Err(error) = runtime.flush_remote(cpu_id, start, size)
+        let __sd_t0 = mmtelemetry::rdtsc();
+        if let Err(error) = runtime.flush_remote(cpu_id, start, size, exec_related)
             && first_error.is_none()
         {
             first_error = Some(error);
         }
+        mmtelemetry::count_shootdown(size, __sd_t0);
     }
     first_error.map_or(Ok(()), Err)
 }
@@ -406,12 +441,21 @@ fn flush_tlb_range_on_cpus_with(
 struct FlushRangeArg {
     start: usize,
     size: usize,
+    exec_related: bool,
 }
 
 #[cfg(feature = "ipi")]
 unsafe fn flush_tlb_range_thunk(arg: *mut ()) {
     let arg = unsafe { &*(arg as *const FlushRangeArg) };
     crate::KernelMmu::flush_tlb_range(VirtAddr::from(arg.start), arg.size);
+    // Same cross-modifying-code serialization as `flush_local`: after the
+    // remote CPU invalidates its translation it must serialize instruction
+    // fetch before resuming, or it may execute stale decoded bytes of a
+    // code page this shootdown just superseded (x86_64: compiler_fence +
+    // cpuid). mm-ab fix2: data-only ranges skip it.
+    if arg.exec_related {
+        flush_icache_all();
+    }
 }
 
 /// Flushes the entire instruction cache on all available CPUs.
@@ -485,6 +529,7 @@ mod tests {
             cpu_id: usize,
             _start: VirtAddr,
             _size: usize,
+            _exec_related: bool,
         ) -> Result<(), TlbShootdownError> {
             assert!(
                 self.writes_synchronized.get(),
@@ -495,7 +540,7 @@ mod tests {
             self.remote_error.map_or(Ok(()), Err)
         }
 
-        fn flush_local(&self, _start: VirtAddr, _size: usize) {
+        fn flush_local(&self, _start: VirtAddr, _size: usize, _exec_related: bool) {
             assert!(
                 self.writes_synchronized.get(),
                 "PTE writes must be published before a local invalidation"
@@ -515,7 +560,7 @@ mod tests {
         };
 
         let result =
-            flush_tlb_range_on_cpus_with(&runtime, usize::MAX, VirtAddr::from(0x4000), 0x2000);
+            flush_tlb_range_on_cpus_with(&runtime, usize::MAX, VirtAddr::from(0x4000), 0x2000, true);
 
         assert_eq!(result, Err(TlbShootdownError::Timeout));
         assert_eq!(runtime.remote_mask.get(), (1usize << 1) | (1usize << 2));
@@ -537,7 +582,7 @@ mod tests {
         };
 
         let result =
-            flush_tlb_range_on_cpus_with(&runtime, usize::MAX, VirtAddr::from(0x4000), 0x2000);
+            flush_tlb_range_on_cpus_with(&runtime, usize::MAX, VirtAddr::from(0x4000), 0x2000, true);
 
         assert_eq!(result, Err(TlbShootdownError::CpuOffline));
         assert_eq!(runtime.remote_mask.get(), 0);
@@ -556,7 +601,7 @@ mod tests {
         };
 
         let result =
-            flush_tlb_range_on_cpus_with(&runtime, 1usize << 2, VirtAddr::from(0x4000), 0x2000);
+            flush_tlb_range_on_cpus_with(&runtime, 1usize << 2, VirtAddr::from(0x4000), 0x2000, true);
 
         assert_eq!(result, Ok(()));
         assert_eq!(runtime.remote_mask.get(), 1usize << 2);
@@ -624,5 +669,59 @@ mod tests {
             Ok(1 << 8)
         );
         assert_eq!(capacity.load(Ordering::Acquire), 1 << 8);
+    }
+}
+
+
+/// Dev-only startup instrumentation (node-startup-seg task). Not for commit.
+pub(crate) mod mmtelemetry {
+    use core::sync::atomic::{AtomicU64, Ordering};
+
+    static SD: AtomicU64 = AtomicU64::new(0);
+    static SDP: AtomicU64 = AtomicU64::new(0);
+    static CYC: AtomicU64 = AtomicU64::new(0);
+    static MAXP: AtomicU64 = AtomicU64::new(0);
+    static NEXT: AtomicU64 = AtomicU64::new(10_000);
+
+    /// Reads the timestamp counter (0 on non-x86_64).
+    pub fn rdtsc() -> u64 {
+        #[cfg(target_arch = "x86_64")]
+        unsafe {
+            core::arch::x86_64::_rdtsc()
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        0
+    }
+
+    /// Counts one remote shootdown round of `size` bytes started at `t0`.
+    pub fn count_shootdown(size: usize, t0: u64) {
+        let pages = ((size + 4095) / 4096) as u64;
+        let cyc = rdtsc().wrapping_sub(t0);
+        SD.fetch_add(1, Ordering::Relaxed);
+        SDP.fetch_add(pages, Ordering::Relaxed);
+        CYC.fetch_add(cyc, Ordering::Relaxed);
+        if pages >= 65_536 {
+            log::info!("mmtelemetry[BIGSD]: pages={}", pages);
+        }
+        let max = MAXP.load(Ordering::Relaxed);
+        if pages > max {
+            let _ = MAXP.compare_exchange(max, pages, Ordering::Relaxed, Ordering::Relaxed);
+        }
+        let sd = SD.load(Ordering::Relaxed);
+        let next = NEXT.load(Ordering::Relaxed);
+        if sd >= next
+            && NEXT
+                .compare_exchange(next, next + 10_000, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+        {
+            log::info!(
+                "mmtelemetry[sd]: shootdowns={} pages={} cyc_total={} avg_cyc={} max_pages={}",
+                sd,
+                SDP.load(Ordering::Relaxed),
+                CYC.load(Ordering::Relaxed),
+                CYC.load(Ordering::Relaxed) / sd.max(1),
+                MAXP.load(Ordering::Relaxed),
+            );
+        }
     }
 }
