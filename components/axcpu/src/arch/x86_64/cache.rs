@@ -3,6 +3,7 @@
 /// Serializes this CPU's instruction stream after coherent text publication.
 /// Other executing CPUs require their own synchronized invocation.
 pub fn flush_icache_all() {
+    crate::cache::mmtelemetry::count_icache();
     // CPUID is supported on every x86-64 CPU and serializes instruction fetch.
     // Compiler fences also order stores made through a different writable alias.
     core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);

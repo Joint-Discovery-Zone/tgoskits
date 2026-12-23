@@ -336,6 +336,9 @@ impl ProcessData {
 
 impl Drop for ProcessData {
     fn drop(&mut self) {
+        let ns = self.nsproxy.lock_irqsave();
+        warn!("[PDDROP] procdata={:p} ns={:p} strong={}", self as *const ProcessData, Arc::as_ptr(&*ns), Arc::strong_count(&*ns));
+        drop(ns);
         self.retire_mm_owner();
     }
 }
@@ -348,16 +351,27 @@ pub(crate) struct ProcessNamespaceUpdate<'a> {
 
 impl ProcessNamespaceUpdate<'_> {
     pub(crate) fn snapshot(&self) -> Arc<NsProxy> {
-        self.publication.lock_irqsave().clone()
+        let guard = self.publication.lock_irqsave();
+        // [COWANCHOR] clone-face bracket (slot-surface expansion): validate
+        // the NsProxy slots before Arc::clone so the inc-side death face
+        // warns first. Warn-only.
+        guard.probe_slots(
+            "NSCLONE",
+            Arc::as_ptr(&*guard) as usize,
+            Arc::strong_count(&*guard),
+        );
+        guard.clone()
     }
 
     pub(crate) fn publish(self, replacement: NsProxy) {
         let replacement = Arc::new(replacement);
+        replacement.probe_slots("NSNEW", Arc::as_ptr(&replacement) as usize, Arc::strong_count(&replacement));
         let previous = {
             let mut current = self.publication.lock_irqsave();
             core::mem::replace(&mut *current, replacement)
         };
         drop(self);
+        previous.probe_slots("NSDROP", Arc::as_ptr(&previous) as usize, Arc::strong_count(&previous));
         drop(previous);
     }
 }

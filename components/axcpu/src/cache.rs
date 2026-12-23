@@ -113,3 +113,89 @@ pub fn sync_kernel_text(start: crate::VirtAddr, size: usize) {
     crate::mmu::flush_tlb_range(start, size);
     flush_icache_all();
 }
+
+
+/// Dev-only startup instrumentation (node-startup-seg task): bounded-rate
+/// counters for the TLB/icache serialization paths. Not for commit.
+pub mod mmtelemetry {
+    use core::sync::atomic::{AtomicU64, Ordering};
+
+    static INV: AtomicU64 = AtomicU64::new(0);
+    static BATCH: AtomicU64 = AtomicU64::new(0);
+    static LEAF: AtomicU64 = AtomicU64::new(0);
+    static SER: AtomicU64 = AtomicU64::new(0);
+    static ISE: AtomicU64 = AtomicU64::new(0);
+    static PUB: AtomicU64 = AtomicU64::new(0);
+    static PUBX: AtomicU64 = AtomicU64::new(0);
+    static NEXT_REPORT: AtomicU64 = AtomicU64::new(20_000);
+
+    fn report(kind: &str) {
+        log::info!(
+            "mmtelemetry[{}]: invlpg={} batches={} leafbatches={} serialize={} icache={} publish={}({} exec)",
+            kind,
+            INV.load(Ordering::Relaxed),
+            BATCH.load(Ordering::Relaxed),
+            LEAF.load(Ordering::Relaxed),
+            SER.load(Ordering::Relaxed),
+            ISE.load(Ordering::Relaxed),
+            PUB.load(Ordering::Relaxed),
+            PUBX.load(Ordering::Relaxed),
+        );
+    }
+
+    fn maybe_report(inv: u64) {
+        let next = NEXT_REPORT.load(Ordering::Relaxed);
+        if inv >= next
+            && NEXT_REPORT
+                .compare_exchange(next, next + 20_000, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+        {
+            report("rate");
+        }
+    }
+
+    /// Counts one non-leaf flush batch of `n` virtual addresses.
+    pub fn count_flush_batch(n: usize) {
+        BATCH.fetch_add(1, Ordering::Relaxed);
+        let inv = INV.fetch_add(n as u64, Ordering::Relaxed) + n as u64;
+        if n >= 10_000 {
+            log::info!("mmtelemetry[BIGFLUSH]: n={} leaf=0", n);
+        }
+        maybe_report(inv);
+    }
+
+    /// Counts one leaf flush batch of `n` virtual addresses.
+    pub fn count_leaf_batch(n: usize) {
+        LEAF.fetch_add(1, Ordering::Relaxed);
+        let inv = INV.fetch_add(n as u64, Ordering::Relaxed) + n as u64;
+        if n >= 10_000 {
+            log::info!("mmtelemetry[BIGFLUSH]: n={} leaf=1", n);
+        }
+        maybe_report(inv);
+    }
+
+    /// Counts one instruction-fetch serialization barrier.
+    pub fn count_serialize() {
+        let s = SER.fetch_add(1, Ordering::Relaxed) + 1;
+        if s % 500 == 0 {
+            report("ser");
+        }
+    }
+
+    /// Counts one full icache serialization (flush_icache_all).
+    pub fn count_icache() {
+        ISE.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Counts one publish_new_mapping; `exec` is whether the config is executable.
+    pub fn count_publish(exec: bool) {
+        PUB.fetch_add(1, Ordering::Relaxed);
+        if exec {
+            PUBX.fetch_add(1, Ordering::Relaxed);
+        }
+        let p = PUB.load(Ordering::Relaxed);
+        if p % 1_000 == 0 {
+            report("pub");
+        }
+    }
+}
