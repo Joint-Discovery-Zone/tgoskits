@@ -1167,6 +1167,7 @@ pub fn release_locks_on_close(fd: FileDescriptor) {
 /// another installed owner or pending lease exists. Tasks that never
 /// installed a table have nothing to release.
 pub fn close_all_fds() {
+    warn!("[CLOSEALL] entry");
     // Detach the owner from the task scope first: an exiting task must expose
     // no attached table, and only the remaining owners decide whether the
     // shared table still has live sharers. Descriptor destruction runs after
