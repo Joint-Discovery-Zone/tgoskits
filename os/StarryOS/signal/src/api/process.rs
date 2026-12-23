@@ -6,7 +6,7 @@ use core::{
     array,
     mem::{offset_of, size_of},
     ops::{Index, IndexMut},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 use ax_runtime::task::sync::RawSpinLock;
@@ -63,6 +63,13 @@ pub struct ProcessSignalManager {
     /// [`Self::actions`] which clones the strong reference under the slot
     /// lock for the duration of one operation.
     actions_slot: RawSpinLock<Arc<RawSpinLock<SignalActions>>>,
+    // [PROBE8][SHADOW] C2b: last-legitimate-write shadow of the `actions_slot`
+    // Arc (disposition identity) pointee address. Written ONLY by the legitimate
+    // write points (init + reset_actions_for_exec) in the same critical section as
+    // the slot mutation, never by a foreign cross-domain writer, so a read-point
+    // live-vs-shadow mismatch proves a non-legitimate write. Own field => a
+    // point-write to the Arc slot cannot reach it. SHADOW_REVOKED on Drop (D4).
+    shadow_actions_slot: AtomicUsize,
 
     /// The default restorer function.
     pub(crate) default_restorer: usize,
@@ -71,6 +78,137 @@ pub struct ProcessSignalManager {
     pub(crate) children: RawSpinLock<Vec<(u32, Weak<ThreadSignalManager>)>>,
 
     pub(crate) possibly_has_signal: AtomicBool,
+
+    // [PROBE8][SHADOW] C3 victim-slot shadows: fingerprints of the last
+    // LEGITIMATE `children` state (header and full), written ONLY inside the same
+    // non-IRQ `children` critical section as the legitimate write points
+    // (register_child / unregister_child / rename_child), never by a foreign
+    // cross-domain writer. A read-point live-vs-shadow mismatch therefore proves
+    // a non-legitimate write. Lives in its OWN fields, so a point-write to the
+    // Vec slot cannot reach it. `SHADOW_REVOKED` after Drop so a stale read of
+    // reused memory cannot false-alarm (D4 destroy-revocation: signal slots live
+    // in an Arc, not a tree Node that dies naturally, so revocation is explicit).
+    shadow_children_header: AtomicUsize,
+    shadow_children: AtomicUsize,
+}
+
+/// [PROBE8][SLOTHANDLE] Pointer-layout invariant check for a kernel handle slot,
+/// run BEFORE the slot is dereferenced (PROBE8-DESIGN 9.2, H6 deref-gate). `raw`
+/// is the address a subsequent deref would touch (Arc::as_ptr/Weak::as_ptr),
+/// read WITHOUT dereferencing the suspect value. Returns true if it may be deref'd.
+///
+/// Invariants: H1 8-aligned; H2 kernel-heap domain
+/// 0xffff_8000_0000_0000..0xffff_c000_0000_0000; H3 small-int (0x1) rejected;
+/// H4 user mmap-segment 0x4000_0000..0x8000_0000 flagged BAD-USERVAL (R30/R19).
+/// Never dereferences `raw`: a BAD value bails out, it is not chased (no self-#PF).
+#[inline]
+pub(crate) fn slothandle_slot(slot: &str, raw: usize) -> bool {
+    const DOM_LO: usize = 0xffff_8000_0000_0000;
+    const DOM_HI: usize = 0xffff_c000_0000_0000;
+    const USR_LO: usize = 0x4000_0000;
+    const USR_HI: usize = 0x8000_0000;
+    if (USR_LO..USR_HI).contains(&raw) {
+        log::warn!("[SLOTHANDLE] BAD-USERVAL slot={} raw={:#x}", slot, raw);
+        return false;
+    }
+    if raw == 0 {
+        log::warn!("[SLOTHANDLE] BAD slot={} raw={:#x} (null)", slot, raw);
+        return false;
+    }
+    let aligned = (raw & 7) == 0;
+    // [SLOTHANDLE] H2 domain calibration: host unit-test allocations land in
+    // the test process heap (0x55.. / 0x7f..), which no kernel KVA domain
+    // models, so `indom` false-positives on every legitimate handle there and
+    // the S2 actions() fallback table swallows force_signal's disposition
+    // reset (regression: api::thread::tests::
+    // forced_signal_unblocks_and_keeps_the_first_pending_record, introducing
+    // commit 194ba8a78). P-SIG intent: a legitimate aligned handle must pass
+    // the pure form check -- under cfg!(test) admit any allocator; kernel and
+    // ktest builds keep the strict H2 range. Forged shapes (null / small-int /
+    // BAD-USERVAL / unaligned) stay rejected in every build.
+    let indom = cfg!(test) || (DOM_LO..DOM_HI).contains(&raw);
+    if raw < 0x1000 {
+        log::warn!("[SLOTHANDLE] BAD slot={} raw={:#x} (small-int)", slot, raw);
+        return false;
+    }
+    if !aligned || !indom {
+        log::warn!("[SLOTHANDLE] BAD slot={} raw={:#x} (aligned={} indom={})", slot, raw, aligned, indom);
+        return false;
+    }
+    true
+}
+
+// [PROBE8][SHADOW] C3 children-slot shadow (victim slot = `children` Vec: header
+// words plus every element's `tid`/`Weak` words). Same pattern as GroupExit's
+// `status_fp` D6 shadow: fingerprints are written ONLY by the legitimate write
+// points (register_child / unregister_child / rename_child) inside the SAME
+// non-IRQ `children` critical section as the mutation, never by a foreign
+// cross-domain writer, so a read-point live-vs-shadow mismatch proves a
+// non-legitimate write.
+//
+// Fingerprints are computed from SAFE ACCESSORS only (Vec::as_ptr/len/capacity,
+// u32, Weak::as_ptr): a foreign-corrupted word is read as a plain usize, never
+// reinterpreted as a typed value and never dereferenced (H6 deref-gate: the
+// element walk runs only after the header fingerprint matches the last
+// legitimate sync, so a foreign-swapped/corrupt Vec header cannot self-trap the
+// probe). Sync is whole-state recompute, which structurally covers the Top-N
+// hazards: `mem::swap` buffer-identity swap (register_child), `swap_remove`'s
+// delete-one-write-two (unregister_child) and the half-written `entry.0` u32
+// (rename_child). Every point runs under `children.lock()` (non-irqsave) in
+// process context only; there is no IRQ-context shadow sync. No raw offsets are
+// used anywhere (repr(Rust) field order never assumed), so no offset anchoring
+// is needed: the accessors read exactly the words a foreign writer would clobber.
+const SHADOW_REVOKED: usize = usize::MAX; // same marker as group_exit.rs (D4)
+
+/// [PROBE8][SHADOW] deterministic word mixer for the C3 fingerprints.
+#[inline]
+fn fp_mix(state: usize, word: usize) -> usize {
+    state.rotate_left(5) ^ word.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+}
+
+/// [PROBE8][SHADOW] keeps `SHADOW_REVOKED` unreachable as a legitimate
+/// fingerprint (mirrors group_exit.rs status_fp "never equals REVOKED").
+#[inline]
+fn fp_finalize(state: usize) -> usize {
+    if state == SHADOW_REVOKED {
+        0
+    } else {
+        state
+    }
+}
+
+/// [PROBE8][SHADOW] header-only fingerprint (buffer identity, len, capacity):
+/// NO element dereference, safe on a foreign-swapped buffer.
+fn children_header_fp(children: &Vec<(u32, Weak<ThreadSignalManager>)>) -> usize {
+    let state = fp_mix(0, children.as_ptr() as usize);
+    let state = fp_mix(state, children.len());
+    fp_finalize(fp_mix(state, children.capacity()))
+}
+
+/// [PROBE8][SHADOW] full fingerprint: header plus every element's `tid` and
+/// `Weak` pointer word (safe accessors only).
+fn children_fp(children: &Vec<(u32, Weak<ThreadSignalManager>)>) -> usize {
+    let mut state = children_header_fp(children);
+    for (tid, child) in children.iter() {
+        state = fp_mix(state, *tid as usize);
+        state = fp_mix(state, Weak::as_ptr(child) as usize);
+    }
+    fp_finalize(state)
+}
+
+// [PROBE8][SHADOW] D4 destroy-revocation: signal slots live in an Arc whose
+// memory can be reused after teardown, so unlike a tree Node (owner slot dies
+// with its Node) the shadow must be explicitly revoked; a stale reader of reused
+// memory then sees `SHADOW_REVOKED` (skip) instead of a stale legitimate
+// fingerprint (false mismatch). Mirrors GroupExit's Drop.
+impl Drop for ProcessSignalManager {
+    fn drop(&mut self) {
+        self.shadow_children_header
+            .store(SHADOW_REVOKED, Ordering::Relaxed);
+        self.shadow_children.store(SHADOW_REVOKED, Ordering::Relaxed);
+        self.shadow_actions_slot
+            .store(SHADOW_REVOKED, Ordering::Relaxed);
+    }
 }
 
 impl ProcessSignalManager {
@@ -80,16 +218,70 @@ impl ProcessSignalManager {
         default_restorer: usize,
         group_exit: Arc<GroupExit>,
     ) -> Self {
+        let empty_children: Vec<(u32, Weak<ThreadSignalManager>)> = Vec::new();
+        let shadow_children_header = AtomicUsize::new(children_header_fp(&empty_children));
+        let shadow_children = AtomicUsize::new(children_fp(&empty_children));
+        let actions_ptr = Arc::as_ptr(&actions) as usize;
         Self {
             global_init: false,
             init_unkillable: AtomicBool::new(false),
             group_exit,
             pending: RawSpinLock::new(PendingSignals::default()),
             actions_slot: RawSpinLock::new(actions),
+            shadow_actions_slot: AtomicUsize::new(actions_ptr),
             default_restorer,
-            children: RawSpinLock::new(Vec::new()),
+            children: RawSpinLock::new(empty_children),
+            shadow_children_header,
+            shadow_children,
             possibly_has_signal: AtomicBool::new(false),
         }
+    }
+
+    /// [PROBE8][SHADOW] C3 read-point compare: live `children` state vs the last
+    /// legitimate shadow. Header first (no deref); the element walk runs only
+    /// when the header matches. Warn-only: control flow is unchanged (D6).
+    /// [PROBE8][SHADOW] C2b actions_slot read-point compare: live Arc pointee addr
+    /// vs the last legitimate shadow. A foreign cross-domain write to the slot swaps
+    /// the Arc to a forged address => live != shadow => MISMATCH. Warn-only (D6).
+    fn check_actions_shadow(&self, live: usize) {
+        let shadow = self.shadow_actions_slot.load(Ordering::Relaxed);
+        if shadow == SHADOW_REVOKED {
+            return; // legitimately destroyed (D4): skip, never false-alarm
+        }
+        if live != shadow {
+            log::warn!("[SHADOW] MISMATCH actions_slot live={:#x} shadow={:#x}", live, shadow);
+        }
+    }
+
+    fn check_children_shadow(&self, children: &Vec<(u32, Weak<ThreadSignalManager>)>) {
+        let shadow_header = self.shadow_children_header.load(Ordering::Relaxed);
+        if shadow_header == SHADOW_REVOKED {
+            return; // legitimately destroyed (D4): skip, never false-alarm
+        }
+        let live_header = children_header_fp(children);
+        if live_header != shadow_header {
+            log::warn!(
+                "[SHADOW] MISMATCH children header live={:#x} shadow={:#x}",
+                live_header,
+                shadow_header
+            );
+            return; // deref-gate: do not walk a foreign-swapped buffer
+        }
+        let shadow = self.shadow_children.load(Ordering::Relaxed);
+        let live = children_fp(children);
+        if live != shadow {
+            log::warn!("[SHADOW] MISMATCH children live={:#x} shadow={:#x}", live, shadow);
+        }
+    }
+
+    /// [PROBE8][SHADOW] C3 legitimate-write sync: called in the SAME `children`
+    /// critical section as the mutation. Whole-state recompute covers both
+    /// `swap_remove`'s delete-one-write-two and `mem::swap`'s buffer-identity
+    /// swap in one derived value; the shadow follows the buffer identity.
+    fn sync_children_shadow(&self, children: &Vec<(u32, Weak<ThreadSignalManager>)>) {
+        self.shadow_children_header
+            .store(children_header_fp(children), Ordering::Relaxed);
+        self.shadow_children.store(children_fp(children), Ordering::Relaxed);
     }
 
     /// Designates the root PID namespace's init before any thread is registered.
@@ -121,7 +313,15 @@ impl ProcessSignalManager {
     /// callers can freely lock the returned inner mutex without blocking
     /// concurrent `execve` swap.
     pub fn actions(&self) -> Arc<RawSpinLock<SignalActions>> {
-        self.actions_slot.lock_irqsave().clone()
+        let guard = self.actions_slot.lock_irqsave();
+        // [PROBE8][SLOTHANDLE] S2: validate inner Arc pointee BEFORE clone (H6 gate).
+        if !slothandle_slot("actions_slot", Arc::as_ptr(&*guard) as usize) {
+            drop(guard);
+            return Arc::new(RawSpinLock::new(SignalActions::default()));
+        }
+        // [PROBE8][SHADOW] C2b read-point compare: live Arc pointee vs last legit shadow.
+        self.check_actions_shadow(Arc::as_ptr(&*guard) as usize);
+        guard.clone()
     }
 
     pub(crate) fn register_child(
@@ -150,9 +350,16 @@ impl ProcessSignalManager {
                 drop(actions);
                 continue;
             }
+            // [PROBE8][SHADOW] C3 pre-write compare: warn on a pre-existing
+            // foreign clobber BEFORE the post-write sync below overwrites its
+            // evidence (a sync alone would silently erase the mismatch).
+            self.check_children_shadow(&children);
             replacement.append(&mut children);
             replacement.push((tid, child));
             core::mem::swap(&mut *children, &mut replacement);
+            // [PROBE8][SHADOW] C3 legitimate-write sync (same critical section):
+            // `mem::swap` changes buffer identity, the shadow follows the buffer.
+            self.sync_children_shadow(&children);
             if self.group_exit.status().is_some() {
                 target.publish_group_kill();
             }
@@ -175,6 +382,8 @@ impl ProcessSignalManager {
                 drop(children);
                 continue;
             }
+            // [PROBE8][SHADOW] C3 read-point compare (deref-gated walk).
+            self.check_children_shadow(&children);
             snapshot.extend(children.iter().cloned());
             break;
         }
@@ -195,13 +404,29 @@ impl ProcessSignalManager {
     pub(super) fn unregister_child(&self, identity: *const ThreadSignalManager) {
         let removed = {
             let mut children = self.children.lock();
-            children
+            // [PROBE8][SHADOW] C3 pre-write compare: warn on a pre-existing
+            // foreign clobber BEFORE the post-write sync below overwrites its
+            // evidence.
+            self.check_children_shadow(&children);
+            // [PROBE8][SLOTHANDLE] S4: form-only Weak slot check (H5: no strong deref).
+            for (_, child) in children.iter() {
+                slothandle_slot("children.weak", Weak::as_ptr(child) as usize);
+            }
+            let removed = children
                 .iter()
                 // Exec may replace the TID. The caller's Weak or the Arc
                 // destructor's implicit Weak keeps this allocation identity
                 // from being reused until removal finishes.
                 .position(|(_, child)| core::ptr::eq(child.as_ptr(), identity))
-                .map(|index| children.swap_remove(index))
+                .map(|index| children.swap_remove(index));
+            if removed.is_some() {
+                // [PROBE8][SHADOW] C3 legitimate-write sync (same critical
+                // section): `swap_remove` is delete-one-write-two -- one
+                // whole-state recompute covers both the vacated slot and the
+                // moved tail element.
+                self.sync_children_shadow(&children);
+            }
+            removed
         };
         // A final Weak drop may release the allocation. Keep it out of the
         // non-sleeping registry lock.
@@ -244,6 +469,8 @@ impl ProcessSignalManager {
             let actions = actions_owner.lock_irqsave();
             let matches = {
                 let children = self.children.lock();
+                // [PROBE8][SHADOW] C3 read-point compare (deref-gated walk).
+                self.check_children_shadow(&children);
                 children.len() == targets.len()
                     && children
                         .iter()
@@ -388,7 +615,17 @@ impl ProcessSignalManager {
             }
         }
         let replacement = Arc::new(RawSpinLock::new(new_actions));
-        let previous = core::mem::replace(&mut *self.actions_slot.lock_irqsave(), replacement);
+        let new_ptr = Arc::as_ptr(&replacement) as usize;
+        let previous = {
+            let mut guard = self.actions_slot.lock_irqsave();
+            // [PROBE8][SHADOW] C2b pre-write compare: warn on a pre-existing foreign
+            // clobber BEFORE the post-write sync below overwrites its evidence.
+            self.check_actions_shadow(Arc::as_ptr(&*guard) as usize);
+            let prev = core::mem::replace(&mut *guard, replacement);
+            // [PROBE8][SHADOW] C2b legitimate-write sync (same critical section).
+            self.shadow_actions_slot.store(new_ptr, Ordering::Relaxed);
+            prev
+        };
         // The old Arc may own the final allocation reference.
         drop(previous);
     }
@@ -400,11 +637,21 @@ impl ProcessSignalManager {
         let actions_owner = self.actions();
         let _actions = actions_owner.lock_irqsave();
         let mut children = self.children.lock();
+        // [PROBE8][SHADOW] C3 pre-write compare: warn on a pre-existing foreign
+        // clobber BEFORE the post-write sync below overwrites its evidence.
+        self.check_children_shadow(&children);
+        let mut renamed = false;
         for entry in children.iter_mut() {
             if entry.0 == old_tid {
                 entry.0 = new_tid;
+                renamed = true;
                 break;
             }
+        }
+        if renamed {
+            // [PROBE8][SHADOW] C3 legitimate-write sync (same critical section):
+            // the half-written `entry.0` u32 is covered by the recompute.
+            self.sync_children_shadow(&children);
         }
     }
 
@@ -675,5 +922,20 @@ mod tests {
             "registry growth retry made no progress"
         );
         assert!(slots.is_empty());
+    }
+
+    // [SLOTHANDLE] Regression pin: a legitimate std-test heap Arc must pass
+    // the pure form check or the S2 fallback table swallows force_signal's
+    // disposition reset (introducing commit 194ba8a78). Forged shapes must
+    // still be rejected in test builds.
+    #[test]
+    fn slothandle_slot_accepts_test_heap_handles_and_rejects_forged_shapes() {
+        let heap = Arc::new(0usize);
+        let raw = Arc::as_ptr(&heap) as usize;
+        assert!(slothandle_slot("t.test_heap", raw));
+        assert!(!slothandle_slot("t.null", 0));
+        assert!(!slothandle_slot("t.small_int", 0x1));
+        assert!(!slothandle_slot("t.user_val", 0x4000_1000));
+        assert!(!slothandle_slot("t.unaligned", raw | 1));
     }
 }
