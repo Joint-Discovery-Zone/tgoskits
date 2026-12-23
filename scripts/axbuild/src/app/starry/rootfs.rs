@@ -7,10 +7,14 @@ use std::{
 use anyhow::{Context, ensure};
 use tempfile::TempDir;
 
-use super::types::{AppOwnedRootfsPreparation, RootfsPreparation, StarryAppCase};
+use super::types::{
+    AppOwnedRootfsPreparation, DefaultRootfsPreparation, RootfsPreparation, StarryAppCase,
+};
 use crate::{
     execution::case::copy_file_fast, rootfs::inject, starry::rootfs, support::process::ProcessExt,
 };
+
+mod cache;
 
 #[derive(Debug)]
 pub(crate) struct PreparedAppRootfs {
@@ -62,7 +66,7 @@ pub(crate) async fn prepare_qemu_app_rootfs(
                 arch,
                 target,
                 configured_rootfs,
-                config.min_free_mib,
+                config,
             )
             .await
         }
@@ -84,7 +88,7 @@ async fn prepare_default_qemu_app_rootfs(
     arch: &str,
     target: &str,
     configured_rootfs: Option<&Path>,
-    min_free_mib: u64,
+    config: &DefaultRootfsPreparation,
 ) -> anyhow::Result<PreparedAppRootfs> {
     let default_rootfs_path =
         crate::image::storage::default_rootfs_path(workspace_root, target_dir, arch)?;
@@ -101,12 +105,32 @@ async fn prepare_default_qemu_app_rootfs(
         return Ok(PreparedAppRootfs::borrowed(rootfs_path.to_path_buf()));
     }
 
-    let config = crate::image::config::ImageConfig::read_config(workspace_root, target_dir)?;
-    let run = {
-        let (base, _lock) =
-            rootfs::pull_locked_rootfs(workspace_root, arch, target, &config).await?;
-        create_default_app_rootfs_run(workspace_root, app, &base, rootfs_path)?
+    let image_config = crate::image::config::ImageConfig::read_config(workspace_root, target_dir)?;
+    let (default_rootfs, base_lock) =
+        rootfs::pull_locked_rootfs(workspace_root, arch, target, &image_config).await?;
+    let cache_enabled = !config.cache_inputs.is_empty()
+        && std::env::var_os("AXBUILD_DISABLE_ROOTFS_CACHE").is_none()
+        && std::env::var_os("CI").is_none();
+    let cache = if cache_enabled {
+        let cache = cache::AppRootfsCache::resolve(
+            workspace_root,
+            app,
+            arch,
+            target,
+            config,
+            &default_rootfs,
+        )?;
+        if let Some(image) = cache.hit()? {
+            println!("  app rootfs cache: hit ({})", image.display());
+            return Ok(PreparedAppRootfs::borrowed(image));
+        }
+        println!("  app rootfs cache: miss");
+        Some(cache)
+    } else {
+        None
     };
+    let run = create_default_app_rootfs_run(workspace_root, app, &default_rootfs, rootfs_path)?;
+    drop(base_lock);
     // Both host prebuilds and guest-only apps need the selected mirror.
     rootfs::prepare_app_rootfs_image(workspace_root, &run.rootfs_path)?;
     if let Some(prebuild_path) = app.prebuild_path.as_deref() {
@@ -127,14 +151,31 @@ async fn prepare_default_qemu_app_rootfs(
             .exec()
             .with_context(|| format!("failed to run {}", prebuild_path.display()))?;
 
-        let reserve_bytes = min_free_mib
+        let reserve_bytes = config
+            .min_free_mib
             .checked_mul(1024 * 1024)
-            .with_context(|| format!("min_free_mib is too large: {min_free_mib}"))?;
+            .context("min_free_mib is too large")?;
         inject::ensure_overlay_fits(&run.rootfs_path, &run.overlay_dir, reserve_bytes)?;
         inject::inject_overlay(&run.rootfs_path, &run.overlay_dir)?;
     }
+    if let Some(cache) = cache
+        && cache
+            == cache::AppRootfsCache::resolve(
+                workspace_root,
+                app,
+                arch,
+                target,
+                config,
+                &default_rootfs,
+            )?
+    {
+        let image = cache.publish(&run.rootfs_path)?;
+        println!("  app rootfs cache: published ({})", image.display());
+        return Ok(PreparedAppRootfs::borrowed(image));
+    }
     Ok(run.finish())
 }
+
 
 fn create_default_app_rootfs_run(
     workspace_root: &Path,

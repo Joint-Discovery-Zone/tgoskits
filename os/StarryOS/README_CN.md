@@ -60,6 +60,8 @@ cargo xtask starry rootfs --arch x86_64
 cargo xtask starry qemu --arch x86_64
 ```
 
+x86_64 默认 QEMU 配置使用 `accel=kvm:tcg`，优先启用 KVM（需宿主提供 `/dev/kvm`），不可用时自动回退 TCG。其他架构仅使用 TCG。
+
 其他 QEMU 目标使用同一流程，例如 AArch64：
 
 ```bash

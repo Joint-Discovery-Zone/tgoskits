@@ -39,6 +39,7 @@ overlay_dir="${STARRY_OVERLAY_DIR:?prebuild: STARRY_OVERLAY_DIR required}"
 # NODE_LANG_NODE_MAJOR=22 to provision the previous Node 22 closure (Alpine
 # v3.22) and run the very same carpet against it for compatibility evidence.
 node_major="${NODE_LANG_NODE_MAJOR:-24}"
+with_bash="${NODE_LANG_WITH_BASH:-0}"
 case "$node_major" in
     22) alpine_branch="v3.22" ;;
     24) alpine_branch="v3.23" ;;
@@ -107,11 +108,15 @@ extract_base_rootfs() {
 # Try the network first (apk add from v3.23 main+community); on failure, fall back
 # to the pre-fetched offline apk cache by unpacking each .apk over the tree.
 install_node() {
+    local -a packages=(nodejs icu-data-full)
+    if [[ "$with_bash" == 1 ]]; then
+        packages+=(bash)
+    fi
     [[ -f /etc/resolv.conf ]] && cp -f /etc/resolv.conf "$staging_root/etc/resolv.conf" || true
     local repo="https://dl-cdn.alpinelinux.org/alpine"
     printf '%s/%s/main\n%s/%s/community\n' "$repo" "$alpine_branch" "$repo" "$alpine_branch" \
         > "$staging_root/etc/apk/repositories"
-    echo "prebuild: apk add nodejs icu-data-full (Node $node_major LTS) from Alpine $alpine_branch via $qemu_runner..."
+    echo "prebuild: apk add ${packages[*]} (Node $node_major LTS) from Alpine $alpine_branch via $qemu_runner..."
     if QEMU_LD_PREFIX="$staging_root" \
        LD_LIBRARY_PATH="$staging_root/lib:$staging_root/usr/lib" \
         "$qemu_runner" -L "$staging_root" \
@@ -120,7 +125,7 @@ install_node() {
             --repositories-file "$staging_root/etc/apk/repositories" \
             --keys-dir "$staging_root/etc/apk/keys" \
             --update-cache --no-progress --no-scripts \
-            add nodejs icu-data-full
+            add "${packages[@]}"
     then
         echo "prebuild: provisioned nodejs via network apk"
     else
@@ -140,6 +145,9 @@ install_node_offline() {
         ada-libs simdjson simdutf sqlite-libs libcrypto3 libssl3 ca-certificates
         icu-libs icu-data-full nodejs
     )
+    if [[ "$with_bash" == 1 ]]; then
+        apks+=(ncurses-terminfo-base ncurses-libs readline bash)
+    fi
     local pkg f
     for pkg in "${apks[@]}"; do
         f="$(ls "$dir/${pkg}"-[0-9]*.apk 2>/dev/null | head -1 || true)"
@@ -213,6 +221,10 @@ copy_so_closure() {
 populate_overlay() {
     copy_to_overlay /usr/bin/node 0755
     copy_so_closure /usr/bin/node
+    if [[ "$with_bash" == 1 ]]; then
+        copy_to_overlay /bin/bash 0755
+        copy_so_closure /bin/bash
+    fi
 
     # Stage the ELF program interpreter (musl dynamic loader) under its REAL name.
     # DT_NEEDED only names libc.musl-<arch>.so.1 (a symlink to ld-musl-<arch>.so.1),
