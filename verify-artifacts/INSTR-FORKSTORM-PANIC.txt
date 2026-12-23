@@ -1,0 +1,147 @@
+=== INSTRUMENTED FORK-STORM PANIC (reproduced) ===
+kernel: patch2-1 + nsproxy-panic instrumentation (WTRACE/NSNEW/NSDROP/PDDROP/NSCTOR/CLOSEALL/WAIT/WCGB + POISON_SENTINEL=true)
+storm: 3 x fork200 (3 x 200 rounds x 200 children = 120k forks), TCG qemu64 -smp 6 -m 2G
+panic: task/user.rs:76:14  "user register image must bind to its current runtime context: RuntimeFailure(2)"
+  => UserExecutionContext::bind() at thread entry (new_user_task) FAILED.
+  => RuntimeFailure(2) == RuntimeStatus::InvalidHandle ("A supplied handle is stale or unknown to the runtime").
+  => path: bind() -> validate_current_user_address_space()/bind_current_user_context() -> InvalidHandle(2)
+  => MEANING: the running task address-space/context HANDLE was stale or foreign at bind time.
+
+=== 120 telemetry lines BEFORE panic ===
+[366.200239 2:94489280860 starry_kernel::namespace:84] [NSCTOR] clone_for_unshare
+[366.217549 3:98784247936 starry_kernel::task:362] [NSDROP] obj=0xffff80004ea3fbd0 strong=1
+[366.214829 4:94489280706 starry_kernel::namespace:84] [NSCTOR] clone_for_unshare
+[366.219438 5:94489280942 starry_kernel::file:1014] [CLOSEALL] entry
+[366.153787 1:98784248006 starry_kernel::file:1014] [CLOSEALL] entry
+[366.200257 2:94489280860 starry_kernel::task:356] [NSNEW] obj=0xffff80004fb74d50 strong=1
+[366.228654 3:103079215299 starry_kernel::file:1014] [CLOSEALL] entry
+[366.219112 4:98784248061 starry_kernel::namespace:84] [NSCTOR] clone_for_unshare
+[366.242985 5:98784248361 starry_kernel::file:1014] [CLOSEALL] entry
+[366.154154 1:98784248006 starry_kernel::namespace:84] [NSCTOR] clone_for_unshare
+[366.212954 2:94489280891 starry_kernel::file:1014] [CLOSEALL] entry
+[366.237578 3:98784248287 starry_kernel::task:362] [NSDROP] obj=0xffff8000544cbdd0 strong=1
+[366.234142 4:98784248247 starry_kernel::namespace:84] [NSCTOR] clone_for_unshare
+[366.295860 5:107374182600 starry_kernel::namespace:84] [NSCTOR] clone_for_unshare
+[366.180062 1:98784247931 starry_kernel::file:1014] [CLOSEALL] entry
+[366.213702 2:94489280891 starry_kernel::namespace:84] [NSCTOR] clone_for_unshare
+[366.239734 3:98784248202 starry_kernel::file:1014] [CLOSEALL] entry
+[366.247131 4:115964117341 starry_kernel::file:1014] [CLOSEALL] entry
+[366.295879 5:107374182600 starry_kernel::task:356] [NSNEW] obj=0xffff80004cb8e090 strong=1
+[366.181454 1:98784247931 starry_kernel::namespace:84] [NSCTOR] clone_for_unshare
+[366.213723 2:94489280891 starry_kernel::task:356] [NSNEW] obj=0xffff8000584a3310 strong=1
+[366.240546 3:98784248202 starry_kernel::task:356] [NSNEW] obj=0xffff80004b1737d0 strong=1
+[366.258067 4:115964117341 starry_kernel::namespace:84] [NSCTOR] clone_for_unshare
+[366.298873 5:68719477356 starry_kernel::task:356] [NSNEW] obj=0xffff80004cb8ea90 strong=1
+[366.181478 1:98784247931 starry_kernel::task:356] [NSNEW] obj=0xffff80004f3ab6d0 strong=1
+[366.213771 2:94489280891 starry_kernel::task:362] [NSDROP] obj=0xffff800073a11f90 strong=1
+[366.297981 3:98784248375 starry_kernel::task:362] [NSDROP] obj=0xffff8000571cd4d0 strong=1
+[366.258097 4:115964117341 starry_kernel::task:356] [NSNEW] obj=0xffff80004e6f5e90 strong=1
+[366.336585 5:107374182777 starry_kernel::namespace:84] [NSCTOR] clone_for_unshare
+[366.181490 1:98784247931 starry_kernel::task:362] [NSDROP] obj=0xffff8000506b8b50 strong=1
+[366.218381 2:90194313690 starry_kernel::file:1014] [CLOSEALL] entry
+[366.314309 3:103079215338 starry_kernel::file:1014] [CLOSEALL] entry
+[366.258111 4:115964117341 starry_kernel::task:362] [NSDROP] obj=0xffff800051bbf510 strong=1
+[366.346153 5:107374182774 starry_kernel::file:1014] [CLOSEALL] entry
+[366.198814 1:98784248066 starry_kernel::file:1014] [CLOSEALL] entry
+[366.218707 2:90194313690 starry_kernel::namespace:84] [NSCTOR] clone_for_unshare
+[366.314661 3:103079215338 starry_kernel::task:362] [NSDROP] obj=0xffff80004ba8db10 strong=1
+[366.288695 4:103079215360 starry_kernel::namespace:84] [NSCTOR] clone_for_unshare
+[366.368092 5:94489281118 starry_kernel::namespace:84] [NSCTOR] clone_for_unshare
+[366.199716 1:98784248066 starry_kernel::namespace:84] [NSCTOR] clone_for_unshare
+[366.218723 2:90194313690 starry_kernel::task:356] [NSNEW] obj=0xffff8000584a33d0 strong=1
+[366.337248 3:98784247885 starry_kernel::task:362] [NSDROP] obj=0xffff8000502ce650 strong=1
+[366.288712 4:103079215360 starry_kernel::task:356] [NSNEW] obj=0xffff80004e6f5f90 strong=1
+[366.378075 5:94489280997 starry_kernel::task:356] [NSNEW] obj=0xffff8000461b9810 strong=1
+[366.199734 1:98784248066 starry_kernel::task:356] [NSNEW] obj=0xffff80004f3abb50 strong=1
+[366.218734 2:90194313690 starry_kernel::task:362] [NSDROP] obj=0xffff8000487687d0 strong=1
+[366.382912 3:98784247924 starry_kernel::file:1014] [CLOSEALL] entry
+[366.288724 4:103079215360 starry_kernel::task:362] [NSDROP] obj=0xffff800054945550 strong=1
+[366.378088 5:94489280997 starry_kernel::task:362] [NSDROP] obj=0xffff80005661c6d0 strong=1
+[366.199749 1:98784248066 starry_kernel::task:362] [NSDROP] obj=0xffff80004f83d650 strong=1
+[366.219401 2:98784248141 starry_kernel::file:1014] [CLOSEALL] entry
+[366.383158 3:98784247924 starry_kernel::task:362] [NSDROP] obj=0xffff80005661cad0 strong=1
+[366.311674 4:103079215567 starry_kernel::file:1014] [CLOSEALL] entry
+[366.401648 5:111669150247 starry_kernel::file:1014] [CLOSEALL] entry
+[366.262772 1:103079215264 starry_kernel::task:356] [NSNEW] obj=0xffff80005001db90 strong=1
+[366.219714 2:98784248141 starry_kernel::namespace:84] [NSCTOR] clone_for_unshare
+[366.388688 3:103079215461 starry_kernel::file:1014] [CLOSEALL] entry
+[366.311858 4:103079215567 starry_kernel::namespace:84] [NSCTOR] clone_for_unshare
+[366.401821 5:111669150247 starry_kernel::namespace:84] [NSCTOR] clone_for_unshare
+[366.289106 1:94489281034 starry_kernel::task:356] [NSNEW] obj=0xffff80004bd2d790 strong=1
+[366.219731 2:98784248141 starry_kernel::task:356] [NSNEW] obj=0xffff8000584a38d0 strong=1
+[366.388922 3:103079215461 starry_kernel::task:362] [NSDROP] obj=0xffff8000569d6550 strong=1
+[366.313687 4:85899346189 starry_kernel::file:1014] [CLOSEALL] entry
+[366.409237 5:73014444452 starry_kernel::task:356] [NSNEW] obj=0xffff8000461b9990 strong=1
+[366.289118 1:94489281034 starry_kernel::task:362] [NSDROP] obj=0xffff80004ba8d410 strong=1
+[366.219742 2:98784248141 starry_kernel::task:362] [NSDROP] obj=0xffff800047643090 strong=1
+[366.400962 3:98784248166 starry_kernel::file:1014] [CLOSEALL] entry
+[366.313931 4:85899346189 starry_kernel::namespace:84] [NSCTOR] clone_for_unshare
+[366.409249 5:73014444452 starry_kernel::task:362] [NSDROP] obj=0xffff800054cc7190 strong=1
+[366.299816 1:94489281040 starry_kernel::file:1014] [CLOSEALL] entry
+[366.222015 2:103079215317 starry_kernel::file:1014] [CLOSEALL] entry
+[366.402864 3:98784248166 starry_kernel::namespace:84] [NSCTOR] clone_for_unshare
+[366.317954 4:107374182646 starry_kernel::task:356] [NSNEW] obj=0xffff80004e6f5dd0 strong=1
+[366.441599 5:219043332155 starry_kernel::file:1014] [CLOSEALL] entry
+[366.300172 1:94489281040 starry_kernel::namespace:84] [NSCTOR] clone_for_unshare
+[366.222182 2:103079215317 starry_kernel::namespace:84] [NSCTOR] clone_for_unshare
+[366.402891 3:98784248166 starry_kernel::task:362] [NSDROP] obj=0xffff80004e559f10 strong=1
+[366.350207 4:94489280848 starry_kernel::task:356] [NSNEW] obj=0xffff800053a17290 strong=1
+[366.445216 5:98784248120 starry_kernel::namespace:84] [NSCTOR] clone_for_unshare
+[366.300189 1:94489281040 starry_kernel::task:356] [NSNEW] obj=0xffff80004bd2de50 strong=1
+[366.222198 2:103079215317 starry_kernel::task:356] [NSNEW] obj=0xffff800047643090 strong=1
+[366.404112 3:94489280779 starry_kernel::file:1014] [CLOSEALL] entry
+[366.418892 4:73014444400 starry_kernel::task:362] [NSDROP] obj=0xffff800054cc7750 strong=1
+[366.448433 5:98784248137 starry_kernel::file:1014] [CLOSEALL] entry
+[366.300200 1:94489281040 starry_kernel::task:362] [NSDROP] obj=0xffff800052e0fd10 strong=1
+[366.222208 2:103079215317 starry_kernel::task:362] [NSDROP] obj=0xffff80005573b390 strong=1
+[366.404273 3:94489280779 starry_kernel::namespace:84] [NSCTOR] clone_for_unshare
+[366.428303 4:73014444224 starry_kernel::file:1014] [CLOSEALL] entry
+[366.449281 5:98784248137 starry_kernel::namespace:84] [NSCTOR] clone_for_unshare
+[366.302560 1:111669150216 starry_kernel::file:1014] [CLOSEALL] entry
+[366.227581 2:98784248386 starry_kernel::file:1014] [CLOSEALL] entry
+[366.406730 3:107374182651 starry_kernel::file:1014] [CLOSEALL] entry
+[366.431843 4:111669149953 starry_kernel::file:1014] [CLOSEALL] entry
+[366.449297 5:98784248137 starry_kernel::task:356] [NSNEW] obj=0xffff8000461b98d0 strong=1
+[366.306507 1:111669150216 starry_kernel::namespace:84] [NSCTOR] clone_for_unshare
+[366.227857 2:98784248386 starry_kernel::task:362] [NSDROP] obj=0xffff80005573b810 strong=1
+[366.407431 3:107374182651 starry_kernel::namespace:84] [NSCTOR] clone_for_unshare
+[366.444853 4:90194313419 starry_kernel::namespace:84] [NSCTOR] clone_for_unshare
+[366.456458 5:103079215469 starry_kernel::file:1014] [CLOSEALL] entry
+[366.306525 1:111669150216 starry_kernel::task:356] [NSNEW] obj=0xffff80005651f810 strong=1
+[366.233344 2:103079215328 starry_kernel::file:1014] [CLOSEALL] entry
+[366.407451 3:107374182651 starry_kernel::task:356] [NSNEW] obj=0xffff800049ca9dd0 strong=1
+[366.444885 4:90194313419 starry_kernel::task:362] [NSDROP] obj=0xffff8000573d2550 strong=1
+[366.477078 5:103079215406 starry_kernel::task:362] [NSDROP] obj=0xffff800056b40510 strong=1
+[366.306537 1:111669150216 starry_kernel::task:362] [NSDROP] obj=0xffff800051d94d50 strong=1
+[366.233731 2:103079215328 starry_kernel::task:362] [NSDROP] obj=0xffff800052b4dad0 strong=1
+[366.407463 3:107374182651 starry_kernel::task:362] [NSDROP] obj=0xffff80004d67bd50 strong=1
+[366.450437 4:98784248151 starry_kernel::file:1014] [CLOSEALL] entry
+[366.481780 5:98784248079 starry_kernel::file:1014] [CLOSEALL] entry
+[366.331357 1:90194313719 starry_kernel::namespace:84] [NSCTOR] clone_for_unshare
+[366.265153 2:90194313527 starry_kernel::task:362] [NSDROP] obj=0xffff8000542a6e10 strong=1
+[366.416265 3:90194313725 starry_kernel::file:1014] [CLOSEALL] entry
+[366.450623 4:98784248151 starry_kernel::namespace:84] [NSCTOR] clone_for_unshare
+[366.482386 5:98784248079 starry_kernel::task:362] [NSDROP] obj=0xffff8000498a4490 strong=1
+[366.335545 1:98784247890 starry_kernel::task:356] [NSNEW] obj=0xffff800054b9e310 strong=1
+[366.278237 2:107374182843 starry_kernel::task:356] [NSNEW] obj=0xffff80004df0f4d0 strong=1
+[366.418458 3:90194313725 starry_kernel::namespace:84] [NSCTOR] clone_for_unshare
+[366.470481 4:94489280777 starry_kernel::task:356] [NSNEW] obj=0xffff8000495dba50 strong=1
+[366.483833 5:30064771128 starry_kernel::namespace:67] [
+ARCEOS_PANIC_EMERGENCY
+
+=== PANIC + BACKTRACE ===
+panicked at os/StarryOS/kernel/src/task/user.rs:76:14:
+user register image must bind to its current runtime context: RuntimeFailure(2)
+
+BACKTRACE_BEGIN kind=panic arch=x86_64 alloc=false map=true
+BT 0 ip=0xffffffff802270f6 fp=0xffff800087a61a40 symbol=ax_runtime[d85d2c687c1015fd]::guard::assert_boot_preemption_held at /workspace/tgoskits/os/arceos/modules/axruntime/src/guard/mod.rs:14
+BT 1 ip=0xffffffff804101eb fp=0xffff800087a61a80 symbol=core[1ee878558b6ff430]::fmt::float::float_to_decimal_common_exact::<f64> at /opt/rustup/toolchains/nightly-2026-11-13-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/fmt/float.rs:36
+BT 2 ip=0xffffffff8040e7e1 fp=0xffff800087a61ad0 symbol=<core[1ee878558b6ff430]::ffi::c_str::CStr as core[1ee878558b6ff430]::fmt::Debug>::fmt at /opt/rustup/toolchains/nightly-2026-11-13-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/ffi/c_str.rs:175
+BT 3 ip=0xffffffff806e3ce3 fp=0xffff800087a61ae0 symbol=<kmod_loader[1f88c0ef0b317faf]::loader::ModuleLoader<starry_kernel[e0fde7590580d9ae]::kmod::KmodHelper>>::new at /opt/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/kmod-loader-0.3.1/src/loader.rs:150
+BT 4 ip=0xffffffff807b04a7 fp=0xffff800087a61f80 symbol=starry_kernel[e0fde7590580d9ae]::syscall::fs::fd_ops::sys_dup3 at /workspace/tgoskits/os/StarryOS/kernel/src/syscall/fs/fd_ops.rs:642
+BT 5 ip=0xffffffff80295570 fp=0xffff800087a61fa0 symbol=<ax_task[cbb986732c60fda8]::sched::system::cpu::local::CpuLocal>::next_scheduler_deadline_update_if_changed at /workspace/tgoskits/components/ax-task/src/sched/system/cpu/local/owner_deadline.rs:122
+BT 6 ip=0xffffffff802afddc fp=0xffff800087a61ff0 symbol=<ax_task[cbb986732c60fda8]::sched::system::task_system::root_domain::RootDomainOverloadIndex>::publish at /workspace/tgoskits/components/ax-task/src/sched/system/task_system/root_domain/mod.rs:198
+BACKTRACE_END
+
+=== serial closed ===
+
