@@ -101,17 +101,29 @@ pub fn idle_current_cpu_once() -> Result<(), TaskError> {
     // leaving the CPU-global polling bit attached to an ordinary task. Wakers
     // would then suppress the IPI/preemption fold for a poller no longer running.
     let _preempt = PreemptScope::enter();
-    let may_wait = {
+    let decision = {
         let cpu = runtime_current_cpu()?;
-        let may_wait = cpu.prepare_idle_wait();
+        let decision = cpu.prepare_idle_wait();
         #[cfg(feature = "fault-injection")]
-        if may_wait {
+        if decision.may_wait {
             idle_probe::wake_after_polling(cpu.owner());
         }
-        may_wait
+        decision
     };
-    if may_wait {
+    crate::runtime::idle_telemetry::count_idle(decision.may_wait);
+    if decision.may_wait || decision.force_halt {
+        // Dev (storm-reap): a forced recovery halt runs with the idle polling
+        // bit already cleared, so wakers ring the physical doorbell and this
+        // sti;hlt cannot lose a wakeup; it only converts an unpickable-work
+        // spin into one halt (see idle_telemetry::record_spin).
+        let t0 = crate::runtime::idle_telemetry::rdtsc();
         task_runtime::wait_for_interrupt();
+        let cyc = crate::runtime::idle_telemetry::rdtsc().wrapping_sub(t0);
+        if decision.may_wait {
+            crate::runtime::idle_telemetry::count_wfi(cyc);
+        } else {
+            crate::runtime::idle_telemetry::count_forced_halt(cyc);
+        }
     }
     Ok(())
 }
