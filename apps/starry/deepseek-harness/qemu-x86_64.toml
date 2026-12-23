@@ -30,6 +30,19 @@ shell_prefix = "root@starry:"
 shell_cmd = '''
 if node -e 'process.title = "dsh"; if (process.title !== "dsh") process.exit(1)' arg1 arg2 &&
    node -e 'require("/opt/deepseek-harness/node_modules/koffi")' &&
+   node -e '
+     const pty = require("/opt/deepseek-harness/node_modules/node-pty");
+     const shell = pty.spawn("/bin/bash", ["-c", "test -t 0 && test -t 1 && read n && echo $((n+1))"]);
+     const timeout = setTimeout(() => process.exit(1), 30000);
+     let output = "";
+     shell.onData(data => output += data);
+     shell.onExit(({exitCode, signal}) => {
+       clearTimeout(timeout);
+       if (exitCode || signal || !output.split(/\r?\n/).includes("42")) process.exit(1);
+       console.log("DSH: PTY round trip passed");
+     });
+     shell.write("41\r");
+   ' &&
    version=$(dsh --version) && [ "$version" = '0.2.2-rc.5' ] &&
    help=$(dsh --help) && printf '%s\n' "$help" | grep -q 'Usage: dsh'; then
     printf '%s\n' "$version" "$help"
