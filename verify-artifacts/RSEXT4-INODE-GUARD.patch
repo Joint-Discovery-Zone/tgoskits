@@ -1,0 +1,202 @@
+Subject: [PATCH] fix7 内核换入批骑手项: InodeCache::modify 入口守卫 RSEXT4-INODE-GUARD
+
+fix7 内核换入批骑手项（rider fix，随 fix7 批次落入树；未直接改共享源码树，
+fix3-writer2 下次 build 前 `git apply verify-artifacts/RSEXT4-INODE-GUARD.patch`）。
+
+背景：fix6-R4 panic 签名 `panicked at fs/rsext4/src/disknode/disk_format.rs:169:45:
+range end index 2 out of range for slice of length 1` —— to_disk_bytes 首写
+`write_u16_le(self.i_mode, &mut bytes[0..2])` 撞上 len==1 的 raw_inode 缓存条目。
+静态审计判定 H-下游（内存野写 → 缓存 Vec 头/条目被毒化 → 序列化越界）为主因
+（见 verify-artifacts/RSEXT4-DISKNODE-DIG.md）。本补丁是加固清单 ①+⑧：
+把 panic 转成可诊断的 Err，并把判别腐化候选 A/B 的现场值带进错误上下文。
+
+改动（3 文件，+96/-2，无 unsafe，#![deny(unsafe_code)] 兼容）：
+1. cache/inode_table/mod.rs — guard_raw_inode_len()：不变量
+   raw_inode.len() == self.inode_size && self.inode_size >= 128；违反返回
+   Err(Ext4Error::corrupted())（禁止 panic），插在 modify 的 .ok_or()? 与 f()
+   之间，一处覆盖两个序列化入口（fs.rs:392 checksum 路径与 fs.rs:395 直接
+   to_disk_bytes 均经 wrapped_f → modify；modify_by_handle 委托 modify）。
+   Err 上报（⑧）：Vec 头 repr（ptr/cap/len）+ inode_size 实际值 + raw_inode
+   首 16 字节 hex（head[0]==0x01 即 {0x1,0x21} 毒值覆盖实锤）+ 全局递增
+   诊断计数 INODE_GUARD_COUNTER（AtomicU64）。取证读取以 cap 钳制长度，
+   防被毒化 len 造成二次越界。
+   判读矩阵：A=cap 仍合法（如 256）而 len=1、inode_size>=128（Vec 头被写）；
+   B=inode_size==1 且 len==cap==1（inode_size 被写，合法短 Vec）；
+   缓冲区毒纹理=head 呈 0x01/0x21 交替。
+2. error/context.rs — ErrorContext::InodeCacheGuard 变体 + RawHead 新类型
+   （手工 Debug 输出 hex；因 Ext4Error 的 Display 打印 {context:?}，hex 只能
+   走手工 Debug）+ Display 臂。
+3. error/mod.rs — re-export RawHead。
+
+预期效果（apply 后）：fix6-R4 该路径 panic 消失，读侧转为可诊断 Err；
+下一次腐化命中守卫即产出 A/B 判别现场与毒纹理 hex。腐化源（野写）本身未除，
+守卫是绊线+遥测，不是根治。不覆盖 grow/resize_inode.rs:208 的局部 raw 与
+写回落盘路径（写侧不解析）。加固清单其余 6 项入 fine-PR 后续队列。
+
+---
+ fs/rsext4/src/cache/inode_table/mod.rs | 46 +++++++++++-
+ fs/rsext4/src/error/context.rs         | 54 +++++++++++++++-
+ fs/rsext4/src/error/mod.rs             |  2 +-
+ 3 files changed, 101 insertions(+), 2 deletions(-)
+
+diff --git a/fs/rsext4/src/error/context.rs b/fs/rsext4/src/error/context.rs
+--- a/fs/rsext4/src/error/context.rs
++++ b/fs/rsext4/src/error/context.rs
+@@ -32,6 +32,48 @@
+     },
+     /// A completed transaction boundary requires lock-external progress.
+     JournalProgress,
++    /// Cached raw inode diverged from the serialization length invariant
++    /// (`len == inode_size && inode_size >= 128`); fix7 rider corruption canary
++    /// placed in front of `to_disk_bytes`.
++    InodeCacheGuard {
++        counter: u64,
++        inode_size: usize,
++        vec_ptr: usize,
++        vec_cap: usize,
++        vec_len: usize,
++        head: RawHead,
++    },
++}
++
++/// Leading bytes of a cached raw inode, kept hex-formatted for corruption
++/// triage. `head[0] == 0x01` marks the `{0x1, 0x21}` poison family.
++#[derive(Clone, Copy, PartialEq, Eq)]
++pub struct RawHead {
++    bytes: [u8; 16],
++    len: u8,
++}
++
++impl RawHead {
++    /// Captures up to the first 16 bytes of `src`.
++    pub fn capture(src: &[u8]) -> Self {
++        let len = core::cmp::min(16, src.len());
++        let mut bytes = [0u8; 16];
++        bytes[..len].copy_from_slice(&src[..len]);
++        Self {
++            bytes,
++            len: len as u8,
++        }
++    }
++}
++
++impl fmt::Debug for RawHead {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        write!(f, "\"")?;
++        for b in &self.bytes[..self.len as usize] {
++            write!(f, "{b:02x}")?;
++        }
++        write!(f, "\"")
++    }
+ }
+ 
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+@@ -60,6 +102,18 @@
+             ErrorContext::Feature { set, bits } => write!(f, "set={set:?}, bits={bits:#x}"),
+             ErrorContext::Capability { name } => write!(f, "capability={name}"),
+             ErrorContext::JournalProgress => write!(f, "journal requires lock-external progress"),
++            ErrorContext::InodeCacheGuard {
++                counter,
++                inode_size,
++                vec_ptr,
++                vec_cap,
++                vec_len,
++                head,
++            } => write!(
++                f,
++                "inode_cache_guard counter={counter} inode_size={inode_size} \
++                 vec(ptr={vec_ptr:#x}, cap={vec_cap}, len={vec_len}) head={head:?}"
++            ),
+         }
+     }
+ }
+diff --git a/fs/rsext4/src/error/mod.rs b/fs/rsext4/src/error/mod.rs
+--- a/fs/rsext4/src/error/mod.rs
++++ b/fs/rsext4/src/error/mod.rs
+@@ -2,7 +2,7 @@
+ 
+ mod context;
+ 
+-pub use context::{ErrorContext, FeatureSet};
++pub use context::{ErrorContext, FeatureSet, RawHead};
+ 
+ #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+ pub enum Ext4ErrorKind {
+diff --git a/fs/rsext4/src/cache/inode_table/mod.rs b/fs/rsext4/src/cache/inode_table/mod.rs
+--- a/fs/rsext4/src/cache/inode_table/mod.rs
++++ b/fs/rsext4/src/cache/inode_table/mod.rs
+@@ -8,7 +8,7 @@
+     sync::{Arc, Weak},
+     vec::Vec,
+ };
+-use core::sync::atomic::AtomicBool;
++use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+ 
+ pub(crate) use demand::InodeLoadVersion;
+ pub use reader::InodeCacheReader;
+@@ -88,6 +88,10 @@
+     pending_reads: BTreeMap<InodeNumber, Weak<AtomicBool>>,
+ }
+ 
++/// fix7 rider (RSEXT4-INODE-GUARD): global monotonic diagnostic counter for
++/// the `InodeCache::modify` serialization guard.
++static INODE_GUARD_COUNTER: AtomicU64 = AtomicU64::new(0);
++
+ impl InodeCache {
+     pub fn new(max_entries: usize, inode_size: usize) -> Self {
+         Self {
+@@ -272,6 +276,46 @@
+         }
+     }
+ 
++    /// fix7 rider (RSEXT4-INODE-GUARD): serialization-entry guard.
++    ///
++    /// Invariant: `raw_inode.len() == self.inode_size && self.inode_size >= 128`
++    /// (guaranteed by every cache-fill path: `load_inode` /
++    /// `finish_live_inode_record` go through `decode_checked`,
++    /// `initialize_zeroed` allocates `vec![0; inode_size]`).
++    /// A violation is a memory-corruption signal, not bad disk input: fail with
++    /// `Err(Ext4Error::corrupted())` instead of letting `to_disk_bytes`
++    /// panic on `&mut bytes[0..2]`, and carry the A/B-triage payload in
++    /// `ErrorContext::InodeCacheGuard`: Vec header (ptr/cap/len), the actual
++    /// `inode_size`, the raw head as hex (`head[0] == 0x01` proves the
++    /// `{0x1, 0x21}` poison family), and the global diagnostic counter.
++    ///
++    /// Triage matrix:
++    /// - candidate A (Vec header stomped): cap still sane (e.g. 256) with
++    ///   len = 1 while inode_size >= 128;
++    /// - candidate B (inode_size stomped): inode_size = 1 and a legitimately
++    ///   short Vec (len = cap = 1, built by `initialize_zeroed`);
++    /// - poison texture in the buffer itself: head shows 0x01/0x21 bytes.
++    fn guard_raw_inode_len(&self, cached: &CachedInode) -> Ext4Result<()> {
++        let raw: &Vec<u8> = &cached.raw_inode;
++        let (vec_len, vec_cap) = (raw.len(), raw.capacity());
++        if self.inode_size >= 128 && vec_len == self.inode_size {
++            return Ok(());
++        }
++        let counter = INODE_GUARD_COUNTER.fetch_add(1, Ordering::Relaxed);
++        // Best-effort read under corruption: clamp to cap so a stomped huge
++        // len cannot push the probe past the allocation.
++        let take = core::cmp::min(16, core::cmp::min(vec_len, vec_cap));
++        let head = RawHead::capture(&raw[..take]);
++        Err(Ext4Error::corrupted().with_context(ErrorContext::InodeCacheGuard {
++            counter,
++            inode_size: self.inode_size,
++            vec_ptr: raw.as_ptr() as usize,
++            vec_cap,
++            vec_len,
++            head,
++        }))
++    }
++
+     pub fn modify<B, F>(
+         &mut self,
+         block_dev: &mut Jbd2Dev<B>,
+@@ -295,6 +339,7 @@
+             .get(&inode_num)
+             .cloned()
+             .ok_or(Ext4Error::corrupted())?;
++        self.guard_raw_inode_len(&cached)?;
+         f(
+             &mut cached.inode,
+             Arc::make_mut(&mut cached.raw_inode).as_mut_slice(),

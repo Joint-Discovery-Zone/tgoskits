@@ -209,3 +209,20 @@ UAF-after-retirement 野写（{1,N} 毒值族）
 - e2fsck CLEAN 判定引用 fix3-writer2 的 `fix6_r04_bt.txt` note2，**本线未复跑 e2fsck**。
 - 「候选 A/B」（Vec 头 vs inode_size 字段）**无法从 panic 消息区分**，需内存现场 dump；毒值纹理期望（第 6 节）是**待验证线索**，非实锤。
 - 假说概率是静态证据下的先验排序，非测量值。
+
+---
+
+## 8. 后续队列标注（2026-12-23 补）
+
+- **①+⑧ 已产出骑手补丁**：`verify-artifacts/RSEXT4-INODE-GUARD.patch`
+  （fix7 内核换入批骑手项；`InodeCache::modify` 入口守卫 + A/B 判别现场
+  Err 上报；3 文件 +101/-2，无 unsafe；`git apply --check` 已验证可干净
+  apply；由 fix3-writer2 下次 build 前 apply，勿直接改共享树）。
+- **②③④⑤⑥ 及未尽杂项：入 fine-PR 后续队列（可走 PR 流水线）**——
+  不改码、不入本次 fix7 批次：
+  - ② decode_checked 保留（已具校验，属好样本，仅记录）；
+  - ③ s_inode_size=0 双兜底矛盾统一（metadata/inode.rs:25 0→256 vs
+    mount.rs:89-94 0→128）；
+  - ④ 校验移位覆盖 + s_inode_size 对块大小/128 下界合法性检查；
+  - ⑤ write_inode_bytes_static 序列化前长度断言；
+  - ⑥ from_disk_bytes 全系调用点（extent/间接块）长度契约审计。
