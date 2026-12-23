@@ -95,6 +95,7 @@ def scan_signature():
         'reapwatch_lines': out.count('[REAPWATCH]'),
         'reapwatch_suspect': sum(1 for l in out.splitlines() if '[REAPWATCH]' in l and 'old=(true,' in l),
         'irqcell_rp': out.count('[IRQCELL] READ'),
+        'pddrop_out': out.count('[PDDROP]'),
     }
     return asv, panic, runa, judges
 
@@ -102,6 +103,7 @@ def archive(variant, rnd, asv, panic, runa, judges):
     dest = '/workspace/tgoskits/verify-artifacts/fix6_r%02d_%s.log' % (rnd, variant)
     sh("cp %s %s 2>/dev/null" % (SER_OUT, dest))
     sh("grep -i 'ASV] BRANCH\\|panic\\|drop_slow\\|RuntimeFailure\\|InvalidHandle\\|Multiple Errors\\|NSDROP\\|reason\\|SLOTHANDLE\\|SHADOW\\|IDXTREE\\|COWANCHOR\\|REAPWATCH\\|IRQCELL' %s > %s.sig 2>/dev/null" % (SER_OUT, dest))
+    sh("grep -a '\[PDDROP\]' %s | sed 's/^/[PDDROP-OUTEVT] /' >> %s.sig 2>/dev/null" % (SER_OUT, dest))
     log("ARCHIVE rnd=%d variant=%s panic=%s runA=%s asv=%s judges=%s -> %s" % (rnd, variant, panic, runa, asv, judges, dest))
 
 def launch_storm(variant):
