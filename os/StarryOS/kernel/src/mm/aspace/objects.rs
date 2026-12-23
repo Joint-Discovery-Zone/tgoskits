@@ -142,10 +142,22 @@ fn cowanchor_log(kind: &str, dom: &str, alloc: usize, pair: [usize; 2]) -> bool 
                 "[COWANCHOR] CLONE site=clone dom={dom} alloc={alloc:#x} slot={:#x} data={:#x} vt={:#x} epoch={epoch}",
                 alloc + ANCHOR_SLOT_OFF, pair[0], pair[1]
             ),
-            "BAD" => warn!(
-                "[COWANCHOR] BAD site=detach dom={dom} alloc={alloc:#x} slot={:#x} data={:#x} vt={:#x} epoch={epoch}",
-                alloc + ANCHOR_SLOT_OFF, pair[0], pair[1]
-            ),
+            "BAD" => {
+                // fix7 anti-truncation (lead m02773): forensic fields FRONT-LOADED
+                // (tail cut keeps the fingerprint) + BADCOPY re-emit after a short
+                // spin (1ms approximation) = two-line survival for serial death.
+                warn!(
+                    "[COWANCHOR] BAD slot={:#x} data={:#x} vt={:#x} epoch={epoch} site=detach dom={dom} alloc={alloc:#x}",
+                    alloc + ANCHOR_SLOT_OFF, pair[0], pair[1]
+                );
+                for _ in 0..10000 {
+                    core::hint::spin_loop();
+                }
+                warn!(
+                    "[COWANCHOR] BADCOPY slot={:#x} data={:#x} vt={:#x} epoch={epoch} site=detach dom={dom} alloc={alloc:#x}",
+                    alloc + ANCHOR_SLOT_OFF, pair[0], pair[1]
+                );
+            }
             _ => warn!(
                 "[COWANCHOR] {} site={} dom={dom} alloc={alloc:#x} slot={:#x} data={:#x} vt={:#x} epoch={epoch}",
                 kind, kind, alloc + ANCHOR_SLOT_OFF, pair[0], pair[1]

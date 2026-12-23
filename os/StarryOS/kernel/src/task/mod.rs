@@ -334,7 +334,9 @@ impl ProcessData {
 impl Drop for ProcessData {
     fn drop(&mut self) {
         let ns = self.nsproxy.lock_irqsave();
-        warn!("[PDDROP] procdata={:p} ns={:p} strong={}", self as *const ProcessData, Arc::as_ptr(&*ns), Arc::strong_count(&*ns));
+        let mut nums = [0u32; 4];
+        let nn = self.identity.probe_numbers_into(&mut nums);
+        warn!("[PDDROP] iid={} nbind={} n0={} n1={} n2={} n3={} procdata={:p} ns={:p} strong={}", self.identity.id().get(), nn, nums[0], nums[1], nums[2], nums[3], self as *const ProcessData, Arc::as_ptr(&*ns), Arc::strong_count(&*ns));
         drop(ns);
         self.retire_mm_owner();
     }

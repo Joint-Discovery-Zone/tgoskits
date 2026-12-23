@@ -2,7 +2,7 @@
 
 mod context;
 
-pub use context::{ErrorContext, FeatureSet};
+pub use context::{ErrorContext, FeatureSet, RawHead};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Ext4ErrorKind {

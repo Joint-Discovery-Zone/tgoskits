@@ -790,6 +790,22 @@ impl PidIdentity {
         self.id
     }
 
+    /// Probe-only (fix7 r4 self-description): copy binding numbers into out; count.
+    #[allow(dead_code)]
+    pub(crate) fn probe_numbers_into(&self, out: &mut [u32]) -> usize {
+        let n = self.bindings.len().min(out.len());
+        for (o, b) in out.iter_mut().zip(self.bindings.iter()) {
+            *o = b.number.get();
+        }
+        n
+    }
+
+    /// Probe-only (fix7 probe_identity_ptr): the identity's own Arc pointee address.
+    #[allow(dead_code)]
+    pub(crate) fn probe_identity_ptr(self: &Arc<Self>) -> usize {
+        Arc::as_ptr(self) as usize
+    }
+
     pub(crate) fn mark_ptrace_tracee_registered(&self) {
         self.ptrace_tracees_registered
             .store(true, Ordering::Release);
@@ -1172,6 +1188,13 @@ impl PidIdentity {
         expected: &Arc<ProcessData>,
         zombie: ZombieSnapshot,
     ) -> Result<(), ZombieSnapshot> {
+        warn!(
+            "[PDRW] kind=publish-zombie iid={} wptid={} nice={} clone={} tracer={} cred={:#x}",
+            self.id().get(), zombie.wait_parent_tid.get(), zombie.nice,
+            zombie.is_clone_child,
+            zombie.ptrace_tracer.as_ref().map_or(0usize, |t| t.identity_id().get() as usize),
+            Arc::as_ptr(&zombie.cred) as usize
+        );
         {
             let mut state = self.state.lock_irqsave();
             let matches = matches!(
@@ -1194,6 +1217,10 @@ impl PidIdentity {
     }
 
     pub(crate) fn claim_reap(&self, expected: &Arc<Process>) -> Option<ZombieSnapshot> {
+        warn!(
+            "[PDRW] kind=claim_reap-in iid={}",
+            self.id().get()
+        );
         if !self.matches_process(expected) {
             return None;
         }
@@ -1203,16 +1230,32 @@ impl PidIdentity {
         else {
             return None;
         };
+        warn!(
+            "[PDRW] kind=claim_reap-out iid={} wptid={} nice={} clone={} tracer={} cred={:#x}",
+            self.id().get(), zombie.wait_parent_tid.get(), zombie.nice,
+            zombie.is_clone_child,
+            zombie.ptrace_tracer.as_ref().map_or(0usize, |t| t.identity_id().get() as usize),
+            Arc::as_ptr(&zombie.cred) as usize
+        );
         Some(zombie)
     }
 
     pub(crate) fn finish_reap(&self) {
+        warn!(
+            "[PDRW] kind=finish_reap-in iid={}",
+            self.id().get()
+        );
         let process = {
             let mut state = self.state.lock_irqsave();
             assert!(matches!(state.process_lifecycle, ProcessLifecycle::Reaping));
             state.process_lifecycle = ProcessLifecycle::Reaped;
             state.process.take()
         };
+        warn!(
+            "[PDRW] kind=finish_reap-out iid={} proc={:#x}",
+            self.id().get(),
+            process.as_ref().map_or(0usize, |p| Arc::as_ptr(p) as usize)
+        );
         // Reaped identities no longer own process topology. Drop outside the
         // identity lock: the final Process may release PGID/SID role leases,
         // whose destructors re-enter this identity to detach its PID slots.
@@ -1459,6 +1502,11 @@ impl<R: PidRole> PidRoleLease<R> {
     }
 
     pub fn release(mut self) {
+        warn!(
+            "[PDRW] kind=role-release id={:#x} role={}",
+            self.identity.as_ref().map_or(0usize, |w| Weak::as_ptr(w) as usize),
+            core::any::type_name::<R>()
+        );
         self.identity
             .take()
             .expect("PID role released twice")
@@ -1482,6 +1530,11 @@ impl PidRoleLease<Tid> {
 impl<R: PidRole> Drop for PidRoleLease<R> {
     fn drop(&mut self) {
         if let Some(identity) = self.identity.take() {
+            warn!(
+                "[PDRW] kind=role-lease-drop id={:#x} role={}",
+                Weak::as_ptr(&identity) as usize,
+                core::any::type_name::<R>()
+            );
             identity
                 .upgrade()
                 .expect("PID role outlived its published identity")
