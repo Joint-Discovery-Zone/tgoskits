@@ -123,16 +123,34 @@ pub(crate) fn probe_arc_slot(host: &str, tag: &str, slot: usize, word: usize) {
     }
 }
 
-fn cowanchor_log(kind: &str, alloc: usize, pair: [usize; 2]) -> bool {
+fn cowanchor_log(kind: &str, dom: &str, alloc: usize, pair: [usize; 2]) -> bool {
     let epoch = COWANCHOR_EPOCH.fetch_add(1, Ordering::Relaxed);
     if kind == "BAD" || COWANCHOR_LOGS.fetch_add(1, Ordering::Relaxed) < 64 {
-        warn!(
-            "[COWANCHOR] {kind} alloc={:#x} slot={:#x} data={:#x} vt={:#x} epoch={epoch}",
-            alloc,
-            alloc + ANCHOR_SLOT_OFF,
-            pair[0],
-            pair[1],
-        );
+        // Probe (fix3-writer2, fix6 site=+dom= 标签): per-kind independent
+        // format literals (anti-merge) + allocation-domain tag
+        // (verify-artifacts/ARENA-DOMAIN-MAP.md).
+        match kind {
+            "NEW" => warn!(
+                "[COWANCHOR] NEW site=new dom={dom} alloc={alloc:#x} slot={:#x} data={:#x} vt={:#x} epoch={epoch}",
+                alloc + ANCHOR_SLOT_OFF, pair[0], pair[1]
+            ),
+            "RETIRE" => warn!(
+                "[COWANCHOR] RETIRE site=retire dom={dom} alloc={alloc:#x} slot={:#x} data={:#x} vt={:#x} epoch={epoch}",
+                alloc + ANCHOR_SLOT_OFF, pair[0], pair[1]
+            ),
+            "CLONE" => warn!(
+                "[COWANCHOR] CLONE site=clone dom={dom} alloc={alloc:#x} slot={:#x} data={:#x} vt={:#x} epoch={epoch}",
+                alloc + ANCHOR_SLOT_OFF, pair[0], pair[1]
+            ),
+            "BAD" => warn!(
+                "[COWANCHOR] BAD site=detach dom={dom} alloc={alloc:#x} slot={:#x} data={:#x} vt={:#x} epoch={epoch}",
+                alloc + ANCHOR_SLOT_OFF, pair[0], pair[1]
+            ),
+            _ => warn!(
+                "[COWANCHOR] {} site={} dom={dom} alloc={alloc:#x} slot={:#x} data={:#x} vt={:#x} epoch={epoch}",
+                kind, kind, alloc + ANCHOR_SLOT_OFF, pair[0], pair[1]
+            ),
+        }
         return true;
     }
     false
@@ -158,9 +176,9 @@ impl Drop for FrameAllocation {
         if self._anchor.is_some() {
             let pair = anchor_slot_words(self);
             if anchor_word_ok(pair[0]) && anchor_word_ok(pair[1]) {
-                cowanchor_log("RETIRE", self as *const _ as usize, pair);
+                cowanchor_log("RETIRE", "retire-drop", self as *const _ as usize, pair);
             } else {
-                cowanchor_log("BAD", self as *const _ as usize, pair);
+                cowanchor_log("BAD", "retire-drop", self as *const _ as usize, pair);
             }
         }
         if let Some(release) = self.release.take() {
@@ -215,10 +233,10 @@ impl FrameLease {
         let anchor = self.allocation._anchor.as_ref()?;
         let pair = anchor_slot_words(&self.allocation);
         if !anchor_word_ok(pair[0]) || !anchor_word_ok(pair[1]) {
-            cowanchor_log("BAD", &*self.allocation as *const FrameAllocation as usize, pair);
+            cowanchor_log("BAD", "clone-cow", &*self.allocation as *const FrameAllocation as usize, pair);
             return None;
         }
-        cowanchor_log("CLONE", &*self.allocation as *const FrameAllocation as usize, pair);
+        cowanchor_log("CLONE", "clone-cow", &*self.allocation as *const FrameAllocation as usize, pair);
         anchor.clone().downcast::<T>().ok()
     }
 
@@ -270,7 +288,7 @@ impl FrameLease {
             } else {
                 "BAD"
             };
-            if cowanchor_log(kind, alloc_addr, pair) {
+            if cowanchor_log(kind, "framealloc-ctor", alloc_addr, pair) {
                 let d = alloc_dump(&allocation);
                 warn!(
                     "[COWANCHOR] NEWDUMP alloc={alloc_addr:#x} lease={:#x} {:#x} {:#x} d={:#x} {:#x} {:#x} {:#x} {:#x} {:#x}",

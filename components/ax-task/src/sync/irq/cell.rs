@@ -184,6 +184,8 @@ impl IrqWaitNode {
     /// fields of the node chunk).
     fn begin_notification(&self) -> Option<u64> {
         let state = self.state.load(Ordering::Acquire);
+        // Probe (fix3-writer2, P-IRQCELL fix6 site=begin): read point.
+        irqcell_readpoint("begin", self, state);
         let generation = registration_generation(state);
         if Self::state_is_stomp_residual(state) {
             self.stomp_defend("begin", state, generation);
@@ -222,6 +224,8 @@ impl IrqWaitNode {
     /// -- so the release claim is force-released (defensive-to-pending) and
     /// the token aborts its park instead of asserting.
     fn finish_notification(&self, generation: u64) {
+        // Probe (fix3-writer2, P-IRQCELL fix6 site=finish): read point.
+        irqcell_readpoint("finish", self, self.state.load(Ordering::Acquire));
         if let Err(observed) = self.state.compare_exchange(
             registration_state(generation, RegistrationPhase::Notifying),
             registration_state(generation, RegistrationPhase::Detached),
@@ -262,6 +266,38 @@ unsafe fn take_cell_owner(node: *mut IrqWaitNode) -> Arc<IrqWaitNode> {
 /// to the cell, while tokens and drains retain their own references. Dropping
 /// this task-context handle therefore never relies on a destructor leak and
 /// cannot invalidate an in-flight hard-IRQ reader.
+// Probe (fix3-writer2, P-IRQCELL fix6 read-point helper): steady line for the
+// first 512 events; the first 16 events also dump the node chunk (address +
+// 8 qwords) so the soak VM gets a live-node address inventory (fix6 换入批:
+// r7 无前奏盲区点亮).
+static IRQCELL_RP_LOGS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static IRQCELL_RP_GEO: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+fn irqcell_readpoint(site: &'static str, node: &IrqWaitNode, state: u64) {
+    if IRQCELL_RP_LOGS.fetch_add(1, Ordering::Relaxed) >= 512 {
+        return;
+    }
+    let a = node as *const IrqWaitNode as usize;
+    log::warn!("[IRQCELL] READ site={} node={:#x} state={:#x}", site, a, state);
+    if IRQCELL_RP_GEO.fetch_add(1, Ordering::Relaxed) < 16 {
+        let p = a as *const u64;
+        unsafe {
+            log::warn!(
+                "[IRQCELL] CHUNK node={:#x} q0={:#x} q1={:#x} q2={:#x} q3={:#x} q4={:#x} q5={:#x} q6={:#x} q7={:#x}",
+                a,
+                p.read_volatile(),
+                p.add(1).read_volatile(),
+                p.add(2).read_volatile(),
+                p.add(3).read_volatile(),
+                p.add(4).read_volatile(),
+                p.add(5).read_volatile(),
+                p.add(6).read_volatile(),
+                p.add(7).read_volatile()
+            );
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct IrqWaitRegistration {
     node: Arc<IrqWaitNode>,

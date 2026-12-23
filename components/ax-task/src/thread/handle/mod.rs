@@ -176,9 +176,15 @@ impl ThreadHandle {
         // core-before-lease release order without changing either Arc count
         // or the external lease count.
         unsafe {
+            let carry_signal = core::ptr::read(&handle.reap_signal);
+            // Probe (fix3-writer2, P-REAPWATCH fix6 site=carry): the handle
+            // ptr::read 搬运口 (WRITER-CANDIDATES.md §6).
+            let carry_e = carry_signal.exited.load(Ordering::Relaxed);
+            let carry_l = carry_signal.external_leases.load(Ordering::Relaxed);
+            reapwatch("carry", &*carry_signal, carry_e, carry_l, carry_e, carry_l);
             ThreadWakeHandle {
                 core: core::ptr::read(&handle.core),
-                reap_signal: core::ptr::read(&handle.reap_signal),
+                reap_signal: carry_signal,
             }
         }
     }
@@ -427,6 +433,56 @@ impl Drop for ThreadSchedulerInboxDelivery<'_> {
     }
 }
 
+// Probe (fix3-writer2, P-REAPWATCH fix6): C0 write-watch sentinel (WRITER-CANDIDATES.md §6).
+// Logs every ThreadReapSignal write/carry with function name, old/new pair
+// values, epoch and block base so a later [COWANCHOR]/[SLOTHANDLE] BAD pair
+// {0x1,N} can be matched to the writer that produced it. Block base = ptr-0x10
+// (ArcInner{strong,weak,data} inline layout: signal data at block+0x10).
+static REAPWATCH_LOGS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static REAPWATCH_SEQ: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
+static REAPWATCH_GEO: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+fn reapwatch(
+    site: &'static str,
+    sig: &ThreadReapSignal,
+    old_e: bool,
+    old_l: usize,
+    new_e: bool,
+    new_l: usize,
+) {
+    if REAPWATCH_LOGS.fetch_add(1, Ordering::Relaxed) >= 512 {
+        return;
+    }
+    let seq = REAPWATCH_SEQ.fetch_add(1, Ordering::Relaxed);
+    let a = sig as *const ThreadReapSignal as usize;
+    log::warn!(
+        "[REAPWATCH] site={} sig={:#x} old=({},{:#x}) new=({},{:#x}) seq={} base={:#x}",
+        site,
+        a,
+        old_e as u8,
+        old_l,
+        new_e as u8,
+        new_l,
+        seq,
+        a.wrapping_sub(0x10)
+    );
+    if new_e && REAPWATCH_GEO.fetch_add(1, Ordering::Relaxed) < 16 {
+        // Geometry check (§6 first item): ±16B neighbor words calibrate the
+        // signal-head-block+0x10 vs victim-slot coordinate systems.
+        let p = a as *const u64;
+        unsafe {
+            log::warn!(
+                "[REAPWATCH] GEO sig={:#x} m16={:#x} m8={:#x} p8={:#x} p16={:#x}",
+                a,
+                p.sub(2).read_volatile(),
+                p.sub(1).read_volatile(),
+                p.add(1).read_volatile(),
+                p.add(2).read_volatile()
+            );
+        }
+    }
+}
+
 impl ThreadReapSignal {
     fn new(task_work: Option<Arc<TaskWorkDoorbell>>) -> Self {
         Self {
@@ -437,7 +493,11 @@ impl ThreadReapSignal {
     }
 
     fn mark_exited(&self) {
+        // Probe (fix3-writer2, P-REAPWATCH fix6 site=mark_exited).
+        let old_e = self.exited.load(Ordering::Relaxed);
+        let old_l = self.external_leases.load(Ordering::Relaxed);
         self.exited.store(true, Ordering::Release);
+        reapwatch("mark_exited", self, old_e, old_l, true, self.external_leases.load(Ordering::Acquire));
     }
 
     fn publish(&self) {
@@ -447,15 +507,22 @@ impl ThreadReapSignal {
     }
 
     fn acquire_external_lease(&self) {
+        // Probe (fix3-writer2, P-REAPWATCH fix6 site=acquire).
+        let old_e = self.exited.load(Ordering::Relaxed);
+        let old_l = self.external_leases.load(Ordering::Relaxed);
         self.external_leases
             .try_update(Ordering::AcqRel, Ordering::Acquire, |leases| {
                 leases.checked_add(1)
             })
             .expect("thread external-lifetime lease count overflow");
+        reapwatch("acquire", self, old_e, old_l, self.exited.load(Ordering::Relaxed), self.external_leases.load(Ordering::Acquire));
     }
 
     fn release_external_lease(&self) {
+        // Probe (fix3-writer2, P-REAPWATCH fix6 site=release).
+        let old_e = self.exited.load(Ordering::Relaxed);
         let previous = self.external_leases.fetch_sub(1, Ordering::AcqRel);
+        reapwatch("release", self, old_e, previous, self.exited.load(Ordering::Relaxed), self.external_leases.load(Ordering::Acquire));
         assert!(previous != 0, "unbalanced thread external-lifetime lease");
         if previous == 1 && self.exited.load(Ordering::Acquire) {
             self.publish();
