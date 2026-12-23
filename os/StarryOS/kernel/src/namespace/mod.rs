@@ -40,9 +40,54 @@ pub(crate) struct NsProxy {
     pub(crate) cgroup_ns: Arc<RawSpinLock<CgroupNamespace>>,
 }
 
+static NSPROXY_EPOCH: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
+
+impl NsProxy {
+    /// Probe all 7 handle slots (Arc<PidNamespaceRef is 2 slots>) and flag
+    /// any slot that is not a kernel linear-map pointer with sane refcounts.
+    pub(crate) fn probe_slots(&self, tag: &str, obj: usize, strong: usize) {
+        let ep = NSPROXY_EPOCH.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        let base = (self as *const Self).cast::<usize>();
+        let mut slots = [0usize; 6];
+        let mut bad = [0usize; 8];
+        let mut nbad = 0usize;
+        for i in 0..6 {
+            let v = unsafe { core::ptr::read_unaligned(base.add(i)) };
+            slots[i] = v;
+            let mut ok = v >= 0xffff800000000000 && v < 0xffff800080000000 && (v & 7) == 0;
+            if ok {
+                let sc = unsafe { core::ptr::read_unaligned(v as *const usize) };
+                ok = sc > 0 && sc < 0x100000000;
+            }
+            if !ok {
+                bad[nbad] = i;
+                nbad += 1;
+            }
+        }
+        if nbad > 0 {
+            warn!("[COWANCHOR] BAD host=nsp-{} obj={:#x} ep={} strong={} slots=[{:#x} {:#x} {:#x} {:#x} {:#x} {:#x}] badidx={:?}",
+                tag, obj, ep, strong,
+                slots[0], slots[1], slots[2], slots[3], slots[4], slots[5],
+                &bad[..nbad]);
+        } else {
+            static ACTIVE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+            if ACTIVE.fetch_add(1, core::sync::atomic::Ordering::Relaxed) == 0 {
+                warn!("[NSPROBE] active slots=6 quiet-mode (BAD-only)");
+            }
+        }
+    }
+}
+
+impl Drop for NsProxy {
+    fn drop(&mut self) {
+        self.probe_slots("NSDROPX", self as *const Self as usize, 0);
+    }
+}
+
 impl NsProxy {
     /// Create a new [`NsProxy`] pointing to the root namespaces.
     pub fn new_root() -> Self {
+        warn!("[NSCTOR] new_root");
         Self {
             uts_ns: ROOT_UTS_NS.clone(),
             ipc_ns: ROOT_IPC_NS.clone(),
@@ -64,6 +109,12 @@ impl NsProxy {
     /// shares the same namespaces as the parent. The future-child PID
     /// namespace is persistent and therefore inherited unchanged.
     pub fn clone_all(&self) -> Self {
+        warn!("[NSCTOR] clone_all");
+        // [COWANCHOR] fork-face bracket (slot-surface expansion): check every
+        // handle slot BEFORE the six Arc clones below — a poisoned slot turns
+        // the NSPROXY clone-side `lock incq` death face into a warn-first
+        // record. Warn-only: the clones proceed unchanged.
+        self.probe_slots("NSFORK", self as *const Self as usize, 0);
         Self {
             uts_ns: self.uts_ns.clone(),
             ipc_ns: self.ipc_ns.clone(),
@@ -80,6 +131,7 @@ impl NsProxy {
     /// staged for the next child. Preparing an unrelated unshare operation
     /// must not discard pending `unshare(CLONE_NEWPID)` or `setns` state.
     pub fn clone_for_unshare(&self) -> Self {
+        warn!("[NSCTOR] clone_for_unshare");
         Self {
             uts_ns: self.uts_ns.clone(),
             ipc_ns: self.ipc_ns.clone(),
