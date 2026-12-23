@@ -89,4 +89,6 @@ offline-monitor-analysis*.html
 /.tgos/studio/
 
 /.tgos/runs/
+
 /.tgos/experiments/
+target-perfnarrow/
