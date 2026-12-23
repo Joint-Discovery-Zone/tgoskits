@@ -149,6 +149,13 @@ fn load_qemu_app_case_fields(
     )?;
     let rootfs_path = qemu_app_config_rootfs_path(workspace_root, target_dir, qemu_config_path)?;
     let rootfs_preparation = qemu_app_rootfs_preparation(app, qemu_config_path)?;
+    if let RootfsPreparation::Default(config) = &rootfs_preparation {
+        ensure!(
+            config.cache_inputs.is_empty()
+                || write_policy == crate::rootfs::qemu::RootfsWritePolicy::Discard,
+            "cached app rootfs requires rootfs_write_policy = \"discard\""
+        );
+    }
 
     Ok(LoadedQemuAppCaseFields {
         test_case,
@@ -175,11 +182,30 @@ fn qemu_app_rootfs_preparation(
                 "default rootfs preparation in {} must not declare a builder or target_arch",
                 qemu_config_path.display()
             );
+            ensure!(
+                config.cache_inputs.is_empty() || app.prebuild_path.is_some(),
+                "rootfs cache inputs require an app prebuild script"
+            );
+            for input in &config.cache_inputs {
+                ensure!(
+                    !input.as_os_str().is_empty()
+                        && input
+                            .components()
+                            .all(|component| matches!(component, std::path::Component::Normal(_))),
+                    "rootfs cache input must be a workspace-relative file: {}",
+                    input.display()
+                );
+            }
             Ok(RootfsPreparation::Default(DefaultRootfsPreparation {
                 min_free_mib: config.min_free_mib.unwrap_or(DEFAULT_ROOTFS_MIN_FREE_MIB),
+                cache_inputs: config.cache_inputs,
             }))
         }
         RootfsPreparationMode::AppOwned => {
+            ensure!(
+                config.cache_inputs.is_empty(),
+                "app-owned rootfs builders manage their own cache"
+            );
             ensure!(
                 config.min_free_mib.is_none(),
                 "app-owned rootfs preparation in {} must not declare min_free_mib; its builder \
