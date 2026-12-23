@@ -13,6 +13,7 @@ use core::{
     any::{Any, TypeId},
     fmt, iter, mem,
     ops::Deref,
+    time::Duration,
 };
 
 use bitflags::bitflags;
@@ -74,6 +75,14 @@ pub trait NodeOps: Send + Sync + 'static {
 
     /// Updates the metadata of the node.
     fn update_metadata(&self, update: MetadataUpdate) -> VfsResult<()>;
+
+    /// Records an automatic access-time update, rather than an explicit setattr.
+    fn record_read_access(&self, atime: Duration) -> VfsResult<()> {
+        self.update_metadata(MetadataUpdate {
+            atime: Some(atime),
+            ..Default::default()
+        })
+    }
 
     /// Gets the filesystem
     fn filesystem(&self) -> &dyn FilesystemOps;
@@ -529,6 +538,8 @@ impl DirEntry {
 
     /// Applies `update` to the node's metadata.
     pub fn update_metadata(&self, update: MetadataUpdate) -> VfsResult<()>;
+
+    pub fn record_read_access(&self, atime: Duration) -> VfsResult<()>;
 
     /// Returns the node's size in bytes.
     #[allow(clippy::len_without_is_empty)]
