@@ -1,0 +1,30 @@
+08:35:23 FIX5 SOAK start max_rounds=12 round_timeout=900
+08:35:23 ROUND 7 start variant=fork200
+08:36:13 ROUND 7 storm_delta=624
+08:51:22 ROUND 7 timeout asv={} panic=False runA=False judges={'slothandle_bad': 0, 'slothandle_userval': 0, 'shadow_mismatch': 0, 'idxtree_bad': 0, 'idxtree_badentry': 0, 'cowanchor_bad': 0, 'irqcell_bad': 0}
+08:51:22 ARCHIVE rnd=7 variant=fork200 panic=False runA=False asv={} judges={'slothandle_bad': 0, 'slothandle_userval': 0, 'shadow_mismatch': 0, 'idxtree_bad': 0, 'idxtree_badentry': 0, 'cowanchor_bad': 0, 'irqcell_bad': 0} -> /workspace/tgoskits/verify-artifacts/fix5_r07_fork200.log
+08:51:27 ROUND 8 start variant=fork200
+08:52:21 ROUND 8 storm_delta=607
+09:07:29 ROUND 8 timeout asv={} panic=False runA=False judges={'slothandle_bad': 0, 'slothandle_userval': 0, 'shadow_mismatch': 0, 'idxtree_bad': 0, 'idxtree_badentry': 0, 'cowanchor_bad': 0, 'irqcell_bad': 0}
+09:07:29 ARCHIVE rnd=8 variant=fork200 panic=False runA=False asv={} judges={'slothandle_bad': 0, 'slothandle_userval': 0, 'shadow_mismatch': 0, 'idxtree_bad': 0, 'idxtree_badentry': 0, 'cowanchor_bad': 0, 'irqcell_bad': 0} -> /workspace/tgoskits/verify-artifacts/fix5_r08_fork200.log
+09:07:34 ROUND 9 start variant=mixed
+09:08:46 ROUND 9 storm_delta=574
+09:23:53 ROUND 9 timeout asv={} panic=False runA=False judges={'slothandle_bad': 0, 'slothandle_userval': 0, 'shadow_mismatch': 0, 'idxtree_bad': 0, 'idxtree_badentry': 0, 'cowanchor_bad': 0, 'irqcell_bad': 0}
+09:23:53 ARCHIVE rnd=9 variant=mixed panic=False runA=False asv={} judges={'slothandle_bad': 0, 'slothandle_userval': 0, 'shadow_mismatch': 0, 'idxtree_bad': 0, 'idxtree_badentry': 0, 'cowanchor_bad': 0, 'irqcell_bad': 0} -> /workspace/tgoskits/verify-artifacts/fix5_r09_mixed.log
+09:23:58 ROUND 10 start variant=fork200
+09:24:53 ROUND 10 storm_delta=598
+09:40:00 ROUND 10 timeout asv={} panic=False runA=False judges={'slothandle_bad': 0, 'slothandle_userval': 0, 'shadow_mismatch': 0, 'idxtree_bad': 0, 'idxtree_badentry': 0, 'cowanchor_bad': 0, 'irqcell_bad': 0}
+09:40:00 ARCHIVE rnd=10 variant=fork200 panic=False runA=False asv={} judges={'slothandle_bad': 0, 'slothandle_userval': 0, 'shadow_mismatch': 0, 'idxtree_bad': 0, 'idxtree_badentry': 0, 'cowanchor_bad': 0, 'irqcell_bad': 0} -> /workspace/tgoskits/verify-artifacts/fix5_r10_fork200.log
+09:40:05 ROUND 11 start variant=fork200
+09:41:00 ROUND 11 storm_delta=548
+09:52:24 ROUND 11 HIT asv={} panic=True runA=False alive=True judges={'slothandle_bad': 0, 'slothandle_userval': 0, 'shadow_mismatch': 0, 'idxtree_bad': 0, 'idxtree_badentry': 0, 'cowanchor_bad': 1, 'irqcell_bad': 0}
+09:52:24 ARCHIVE rnd=11 variant=fork200 panic=True runA=False asv={} judges={'slothandle_bad': 0, 'slothandle_userval': 0, 'shadow_mismatch': 0, 'idxtree_bad': 0, 'idxtree_badentry': 0, 'cowanchor_bad': 1, 'irqcell_bad': 0} -> /workspace/tgoskits/verify-artifacts/fix5_r11_fork200.log
+09:52:29 ROUND 12 start variant=mixed
+09:53:41 ROUND 12 storm_delta=616
+10:08:51 ROUND 12 timeout asv={} panic=False runA=False judges={'slothandle_bad': 0, 'slothandle_userval': 0, 'shadow_mismatch': 0, 'idxtree_bad': 0, 'idxtree_badentry': 0, 'cowanchor_bad': 0, 'irqcell_bad': 0}
+10:08:51 ARCHIVE rnd=12 variant=mixed panic=False runA=False asv={} judges={'slothandle_bad': 0, 'slothandle_userval': 0, 'shadow_mismatch': 0, 'idxtree_bad': 0, 'idxtree_badentry': 0, 'cowanchor_bad': 0, 'irqcell_bad': 0} -> /workspace/tgoskits/verify-artifacts/fix5_r12_mixed.log
+10:08:56 ROUND 13 start variant=fork200
+10:09:48 ROUND 13 storm_delta=591
+10:24:56 ROUND 13 timeout asv={} panic=False runA=False judges={'slothandle_bad': 0, 'slothandle_userval': 0, 'shadow_mismatch': 0, 'idxtree_bad': 0, 'idxtree_badentry': 0, 'cowanchor_bad': 0, 'irqcell_bad': 0}
+10:24:56 ARCHIVE rnd=13 variant=fork200 panic=False runA=False asv={} judges={'slothandle_bad': 0, 'slothandle_userval': 0, 'shadow_mismatch': 0, 'idxtree_bad': 0, 'idxtree_badentry': 0, 'cowanchor_bad': 0, 'irqcell_bad': 0} -> /workspace/tgoskits/verify-artifacts/fix5_r13_fork200.log
+10:25:01 FIX5 SOAK complete

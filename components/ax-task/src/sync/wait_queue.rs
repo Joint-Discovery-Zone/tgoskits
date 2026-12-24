@@ -244,6 +244,18 @@ impl WaitQueue {
         self.notify_one_with_intent(WakeIntent::Normal)
     }
 
+    /// Like [`Self::notify_one`], but surfaces an unavailable requeue to the
+    /// producer so a one-shot notification can retry or arm a fallback
+    /// instead of silently stranding the requeued waiter.
+    pub fn notify_one_outcome(&self) -> NotifyOneOutcome {
+        assert_task_context_notification();
+        if !self.may_have_active_wait_attempts() {
+            return NotifyOneOutcome::Empty;
+        }
+        let _preempt = PreemptScope::enter();
+        self.notify_one_preempt_disabled(WakeIntent::Normal)
+    }
+
     /// Selects one waiter with Linux `WF_SYNC` scheduling intent.
     ///
     /// The selected waiter becomes runnable immediately. The hint only tells

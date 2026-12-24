@@ -7,10 +7,14 @@ use std::{
 use anyhow::{Context, ensure};
 use tempfile::TempDir;
 
-use super::types::{AppOwnedRootfsPreparation, RootfsPreparation, StarryAppCase};
+use super::types::{
+    AppOwnedRootfsPreparation, DefaultRootfsPreparation, RootfsPreparation, StarryAppCase,
+};
 use crate::{
     execution::case::copy_file_fast, rootfs::inject, starry::rootfs, support::process::ProcessExt,
 };
+
+mod cache;
 
 #[derive(Debug)]
 pub(crate) struct PreparedAppRootfs {
@@ -62,7 +66,7 @@ pub(crate) async fn prepare_qemu_app_rootfs(
                 arch,
                 target,
                 configured_rootfs,
-                config.min_free_mib,
+                config,
             )
             .await
         }
@@ -84,7 +88,7 @@ async fn prepare_default_qemu_app_rootfs(
     arch: &str,
     target: &str,
     configured_rootfs: Option<&Path>,
-    min_free_mib: u64,
+    config: &DefaultRootfsPreparation,
 ) -> anyhow::Result<PreparedAppRootfs> {
     let default_rootfs_path =
         crate::image::storage::default_rootfs_path(workspace_root, target_dir, arch)?;
@@ -127,9 +131,10 @@ async fn prepare_default_qemu_app_rootfs(
             .exec()
             .with_context(|| format!("failed to run {}", prebuild_path.display()))?;
 
-        let reserve_bytes = min_free_mib
+        let reserve_bytes = config
+            .min_free_mib
             .checked_mul(1024 * 1024)
-            .with_context(|| format!("min_free_mib is too large: {min_free_mib}"))?;
+            .context("min_free_mib is too large")?;
         inject::ensure_overlay_fits(&run.rootfs_path, &run.overlay_dir, reserve_bytes)?;
         inject::inject_overlay(&run.rootfs_path, &run.overlay_dir)?;
     }

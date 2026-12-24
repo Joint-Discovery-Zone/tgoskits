@@ -1,0 +1,82 @@
+fix6-R4 fs-family panic forensics (fix3-writer2, 2026-12-23T12:12Z)
+source=fix6_r04_fork200.log panic@line 11422 guest-uptime ~41.88s
+verdict: panic=fs/rsext4 disk_format.rs:169:45 range end index 2 out of range for slice of length 1
+note: pre-panic last line [PDDROP] procdata=0xffff800076f2f0 truncated at 14 hex digits (serial write interrupted by panic)
+note2: e2fsck -n on live-image copy at 12:10-12:12Z = CLEAN (5 passes, 0 errors) -> H-independent upweighted
+== panic context -50/+28 lines (verbatim from archive, ANSI kept) ==
+[37m[ 41.774435 5:81604378677 [37mstarry_kernel::syscall::task::wait:379] [33m[WAIT] #46a[m[m
+[37m[ 41.798873 1:283467841580 [37mstarry_kernel::syscall::task::wait:379] [33m[WAIT] #46d[m[m
+[37m[ 41.745144 3:133143986230 [37mstarry_kernel::syscall::task::wait:379] [33m[WAIT] #467[m[m
+[37m[ 41.783153 5:42949673025 [37mstarry_kernel::file:1014] [33m[CLOSEALL] entry[m[m
+[37m[ 41.752365 3:133143986230 [37mstarry_kernel::namespace:111] [33m[NSCTOR] clone_all[m[m
+[37m[ 41.783461 5:42949673025 [37mstarry_kernel::namespace:133] [33m[NSCTOR] clone_for_unshare[m[m
+[37m[ 41.761541 3:133143986230 [37mstarry_kernel::syscall::task::wait:379] [33m[WAIT] #469[m[m
+[37m[ 41.795228 5:4294967299 [37mstarry_kernel::task:337] [33m[PDDROP] procdata=0xffff800076d1d010 ns=0xffff8000765df810 strong=1[m[m
+[37m[ 41.776205 3:4294967299 [37mstarry_kernel::task:337] [33m[PDDROP] procdata=0xffff800076eb4010 ns=0xffff8000767d5b90 strong=1[m[m
+[37m[ 41.796726 5:81604378677 [37mstarry_kernel::namespace:111] [33m[NSCTOR] clone_all[m[m
+[37m[ 41.796390 3:47244640311 [37mstarry_kernel::syscall::task::wait:379] [33m[WAIT] #46c[m[m
+[37m[ 41.807170 5:4294967357 [37mstarry_kernel::syscall::task::wait:379] [33m[WAIT] #46f[m[m
+[37m[ 41.799036 3:107374182451 [37mstarry_kernel::syscall::task::wait:379] [33m[WAIT] #46e[m[m
+[37m[ 41.824691 4:81604378682 [37mstarry_kernel::syscall::task::wait:379] [33m[WAIT] #471[m[m
+[37m[ 41.815204 5:81604378677 [37mstarry_kernel::syscall::task::wait:379] [33m[WAIT] #470[m[m
+[37m[ 41.821394 3:133143986236 [37mstarry_kernel::file:1014] [33m[CLOSEALL] entry[m[m
+[37m[ 41.821607 5:85899345983 [37mstarry_kernel::file:1014] [33m[CLOSEALL] entry[m[m
+[37m[ 41.829172 2:47244640311 [37mstarry_kernel::namespace:111] [33m[NSCTOR] clone_all[m[m
+[37m[ 41.821942 3:133143986236 [37mstarry_kernel::namespace:133] [33m[NSCTOR] clone_for_unshare[m[m
+[37m[ 41.821786 5:85899345983 [37mstarry_kernel::namespace:133] [33m[NSCTOR] clone_for_unshare[m[m
+[37m[ 41.832148 2:176093659193 [37mstarry_kernel::file:1014] [33m[CLOSEALL] entry[m[m
+[37m[ 41.825592 3:133143986230 [37mstarry_kernel::syscall::task::wait:379] [33m[WAIT] #472[m[m
+[37m[ 41.823302 5:4294967299 [37mstarry_kernel::task:337] [33m[PDDROP] procdata=0xffff800076ec5010 ns=0xffff800076aff650 strong=1[m[m
+[37m[ 41.833435 2:176093659193 [37mstarry_kernel::namespace:133] [33m[NSCTOR] clone_for_unshare[m[m
+[37m[ 41.828424 3:133143986230 [37mstarry_kernel::namespace:111] [33m[NSCTOR] clone_all[m[m
+[37m[ 41.823483 5:4294967299 [37mstarry_kernel::task:337] [33m[PDDROP] procdata=0xffff800076d6b010 ns=0xffff80007abe1f50 strong=1[m[m
+[37m[ 41.839490 2:227633266740 [37mstarry_kernel::syscall::task::wait:379] [33m[WAIT] #473[m[m
+[37m[ 41.842166 3:103079215166 [37mstarry_kernel::file:1014] [33m[CLOSEALL] entry[m[m
+[37m[ 41.847371 5:47244640321 [37mstarry_kernel::file:1014] [33m[CLOSEALL] entry[m[m
+[37m[ 41.842727 2:4294967299 [37mstarry_kernel::task:337] [33m[PDDROP] procdata=0xffff800076cc7010 ns=0xffff800075f9be90 strong=1[m[m
+[37m[ 41.842501 3:103079215166 [37mstarry_kernel::namespace:133] [33m[NSCTOR] clone_for_unshare[m[m
+[37m[ 41.852347 4:81604378682 [37mstarry_kernel::namespace:111] [33m[NSCTOR] clone_all[m[m
+[37m[ 41.844978 2:47244640311 [37mstarry_kernel::syscall::task::wait:379] [33m[WAIT] #474[m[m
+[37m[ 41.855913 3:133143986230 [37mstarry_kernel::syscall::task::wait:379] [33m[WAIT] #475[m[m
+[37m[ 41.860994 4:146028888123 [37mstarry_kernel::file:1014] [33m[CLOSEALL] entry[m[m
+[37m[ 41.853318 2:4294967299 [37mstarry_kernel::task:337] [33m[PDDROP] procdata=0xffff800076d44010 ns=0xffff800076aff390 strong=1[m[m
+[37m[ 41.856373 3:107374182451 [37mstarry_kernel::syscall::task::wait:379] [33m[WAIT] #476[m[m
+[37m[ 41.871836 4:223338299448 [37mstarry_kernel::file:1014] [33m[CLOSEALL] entry[m[m
+[37m[ 41.871035 5:47244640321 [37mstarry_kernel::namespace:133] [33m[NSCTOR] clone_for_unshare[m[m
+[37m[ 41.874314 2:4294967299 [37mstarry_kernel::task:337] [33m[PDDROP] procdata=0xffff800076e9d010 ns=0xffff800076f0a710 strong=1[m[m
+[37m[ 41.860995 3:107374182451 [37mstarry_kernel::namespace:111] [33m[NSCTOR] clone_all[m[m
+[37m[ 41.877109 4:146028888123 [37mstarry_kernel::namespace:133] [33m[NSCTOR] clone_for_unshare[m[m
+[37m[ 41.878662 5:81604378677 [37mstarry_kernel::syscall::task::wait:379] [33m[WAIT] #477[m[m
+[37m[ 41.877183 2:180388626489 [37mstarry_kernel::file:1014] [33m[CLOSEALL] entry[m[m
+[37m[ 41.867790 3:227633266740 [37mstarry_kernel::namespace:111] [33m[NSCTOR] clone_all[m[m
+[37m[ 41.878732 4:223338299448 [37mstarry_kernel::namespace:133] [33m[NSCTOR] clone_for_unshare[m[m
+[37m[ 41.885164 5:4294967357 [37mstarry_kernel::syscall::task::wait:379] [33m[WAIT] #478[m[m
+[37m[ 41.877464 2:180388626489 [37mstarry_kernel::namespace:133] [33m[NSCTOR] clone_for_unshare[m[m
+[37m[ 41.880007 2:4294967299 [37mstarry_kernel::task:337] [33m[PDDROP] procdata=0xffff800076f2f0[0m
+ARCEOS_PANIC_EMERGENCY
+panicked at fs/rsext4/src/disknode/disk_format.rs:169:45:
+range end index 2 out of range for slice of length 1
+[0m
+BACKTRACE_BEGIN kind=panic arch=x86_64 alloc=false map=false
+BT 0 ip=0xffffffff8023f576 fp=0xffff80007d2c8780
+BT 1 ip=0xffffffff8040da7b fp=0xffff80007d2c87c0
+BT 2 ip=0xffffffff8040a475 fp=0xffff80007d2c8800
+BT 3 ip=0xffffffff80538ba3 fp=0xffff80007d2c8810
+BT 4 ip=0xffffffff8032b00f fp=0xffff80007d2c9320
+BT 5 ip=0xffffffff8032b7c5 fp=0xffff80007d2c9560
+BT 6 ip=0xffffffff802fb694 fp=0xffff80007d2c9b80
+BT 7 ip=0xffffffff8034df5d fp=0xffff80007d2c9bd0
+BT 8 ip=0xffffffff80156139 fp=0xffff80007d2c9cd0
+BT 9 ip=0xffffffff80111ecb fp=0xffff80007d2c9e20
+BT 10 ip=0xffffffff80113205 fp=0xffff80007d2c9f00
+BT 11 ip=0xffffffff80857568 fp=0xffff80007d2ca010
+BT 12 ip=0xffffffff80671d2c fp=0xffff80007d2ca990
+BT 13 ip=0xffffffff8066ace3 fp=0xffff80007d2cadf0
+BT 14 ip=0xffffffff80837be0 fp=0xffff80007d2cb720
+BT 15 ip=0xffffffff8084d106 fp=0xffff80007d2cbae0
+BT 16 ip=0xffffffff80726bdc fp=0xffff80007d2cbf80
+BT 17 ip=0xffffffff8029c160 fp=0xffff80007d2cbfa0
+BT 18 ip=0xffffffff802a5cac fp=0xffff80007d2cbff0
+BACKTRACE_END
+
+=== serial closed ===

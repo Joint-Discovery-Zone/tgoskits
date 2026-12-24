@@ -21,6 +21,7 @@ ax-sched.workspace = true
 intrusive-collections = { version = "0.9.7", default-features = false, features = ["alloc"] }
 axpanic = { workspace = true, optional = true }
 lock_api.workspace = true
+log.workspace = true
 thiserror.workspace = true
 trait-ffi.workspace = true
 

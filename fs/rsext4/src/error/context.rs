@@ -52,6 +52,48 @@ pub enum ErrorContext {
     },
     /// A completed transaction boundary requires lock-external progress.
     JournalProgress,
+    /// Cached raw inode diverged from the serialization length invariant
+    /// (`len == inode_size && inode_size >= 128`); fix7 rider corruption canary
+    /// placed in front of `to_disk_bytes`.
+    InodeCacheGuard {
+        counter: u64,
+        inode_size: usize,
+        vec_ptr: usize,
+        vec_cap: usize,
+        vec_len: usize,
+        head: RawHead,
+    },
+}
+
+/// Leading bytes of a cached raw inode, kept hex-formatted for corruption
+/// triage. `head[0] == 0x01` marks the `{0x1, 0x21}` poison family.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct RawHead {
+    bytes: [u8; 16],
+    len: u8,
+}
+
+impl RawHead {
+    /// Captures up to the first 16 bytes of `src`.
+    pub fn capture(src: &[u8]) -> Self {
+        let len = core::cmp::min(16, src.len());
+        let mut bytes = [0u8; 16];
+        bytes[..len].copy_from_slice(&src[..len]);
+        Self {
+            bytes,
+            len: len as u8,
+        }
+    }
+}
+
+impl fmt::Debug for RawHead {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "\"")?;
+        for b in &self.bytes[..self.len as usize] {
+            write!(f, "{b:02x}")?;
+        }
+        write!(f, "\"")
+    }
 }
 
 /// Identifies which ext4 superblock feature word contains unsupported bits.
@@ -83,6 +125,18 @@ impl fmt::Display for ErrorContext {
             ErrorContext::Feature { set, bits } => write!(f, "set={set:?}, bits={bits:#x}"),
             ErrorContext::Capability { name } => write!(f, "capability={name}"),
             ErrorContext::JournalProgress => write!(f, "journal requires lock-external progress"),
+            ErrorContext::InodeCacheGuard {
+                counter,
+                inode_size,
+                vec_ptr,
+                vec_cap,
+                vec_len,
+                head,
+            } => write!(
+                f,
+                "inode_cache_guard counter={counter} inode_size={inode_size} \
+                 vec(ptr={vec_ptr:#x}, cap={vec_cap}, len={vec_len}) head={head:?}"
+            ),
         }
     }
 }

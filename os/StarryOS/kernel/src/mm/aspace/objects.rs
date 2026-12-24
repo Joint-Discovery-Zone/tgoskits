@@ -5,7 +5,7 @@ use core::{
     any::Any,
     fmt,
     hash::{Hash, Hasher},
-    sync::atomic::{AtomicBool, AtomicU8, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering},
 };
 
 use ax_memory_addr::{MemoryAddr, PAGE_SIZE_4K, PhysAddr, VirtAddr, VirtAddrRange};
@@ -61,8 +61,139 @@ struct FrameAllocation {
     _anchor: Option<Arc<dyn Any + Send + Sync>>,
 }
 
+// [COWANCHOR] probe family (fix3 post-run-3 batch; lead order 2026-12-22, spec:
+// cow-retire-audit 941f296ba RETIRED-WINDOW-CLONE.md + fix-tlb2 slot order):
+// bracket and validate the FrameAllocation._anchor fat-pointer slot (data word
+// @+0x10, vtable word @+0x18 in-object; +0x20/+0x28 from the Arc block base,
+// the fix3_r03/r06/r09/r11 forensic view) — the fix3_r03_fork200 victim (0x1
+// residue in the data half died at `lock incq (%rcx)`, rip=0xffffffff8082455e).
+// Layout is pinned at compile time below so any drift breaks the build.
+const ANCHOR_SLOT_OFF: usize = core::mem::offset_of!(FrameAllocation, _anchor);
+const _: () = assert!(core::mem::size_of::<FrameRelease>() == 16);
+const _: () = assert!(core::mem::size_of::<FrameAllocation>() == 48);
+const _: () = assert!(ANCHOR_SLOT_OFF == 16);
+const _: () = assert!(core::mem::offset_of!(FrameAllocation, base) == 32);
+const _: () = assert!(core::mem::offset_of!(FrameAllocation, bytes) == 40);
+const _: () = assert!(core::mem::offset_of!(FrameAllocation, release) == 0);
+const _: () = assert!(core::mem::size_of::<Option<Arc<dyn Any + Send + Sync>>>() == 16);
+
+// Routine lifecycle logs are rate-capped; the anomaly path is uncapped so a
+// hit can never be swallowed by the cap.
+static COWANCHOR_LOGS: AtomicUsize = AtomicUsize::new(0);
+static COWANCHOR_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+/// Pointer-domain shape check for _anchor slot words: 8-aligned canonical
+/// kernel words (bits 63:47 all ones). Admits linear/direct-map heap words
+/// (0xffff8000_...) and image words (vtables in 0xffffffff8...); rejects
+/// small-integer residue (0x1/0x10 family) and non-canonical suspects such as
+/// 0xffffff00_0090_0000 (the recurring R18 signature value).
+fn anchor_word_ok(word: usize) -> bool {
+    (word & 7) == 0 && (word >> 47) == 0x1ffff
+}
+
+/// Raw view of the _anchor fat-pointer pair. The typed Option match stays the
+/// only None/Some authority (the niche is representation-defined); this read
+/// only supplies the two words for domain validation and forensics.
+fn anchor_slot_words(allocation: &FrameAllocation) -> [usize; 2] {
+    unsafe {
+        core::ptr::read(
+            core::ptr::addr_of!(allocation._anchor)
+                as *const Option<Arc<dyn Any + Send + Sync>> as *const [usize; 2],
+        )
+    }
+}
+
+/// Linear-map Arc-handle word check for neighbor-host single-word slots
+/// (NsProxy-family semantics: heap Arc blocks live in the linear map). Never
+/// dereferences the suspect word, so a poisoned slot can only cost a warn —
+/// no self-trap risk on the residue family (0x1/0x21, R18 non-canonical).
+pub(crate) fn arc_word_ok(word: usize) -> bool {
+    word >= 0xffff800000000000 && word < 0xffff800080000000 && (word & 7) == 0
+}
+
+/// Warn-only single-word slot probe (fix3 slot-surface expansion to neighbor
+/// hosts, lead 2026-12-22). [COWANCHOR] BAD lines are fix4 true-signal
+/// judges; routine lines are not emitted here at all.
+pub(crate) fn probe_arc_slot(host: &str, tag: &str, slot: usize, word: usize) {
+    if !arc_word_ok(word) {
+        let ep = COWANCHOR_EPOCH.fetch_add(1, Ordering::Relaxed);
+        warn!(
+            "[COWANCHOR] BAD host={host} tag={tag} slot={slot:#x} data={word:#x} epoch={ep}"
+        );
+    }
+}
+
+fn cowanchor_log(kind: &str, dom: &str, alloc: usize, pair: [usize; 2]) -> bool {
+    let epoch = COWANCHOR_EPOCH.fetch_add(1, Ordering::Relaxed);
+    if kind == "BAD" || COWANCHOR_LOGS.fetch_add(1, Ordering::Relaxed) < 64 {
+        // Probe (fix3-writer2, fix6 site=+dom= 标签): per-kind independent
+        // format literals (anti-merge) + allocation-domain tag
+        // (verify-artifacts/ARENA-DOMAIN-MAP.md).
+        match kind {
+            "NEW" => warn!(
+                "[COWANCHOR] NEW site=new dom={dom} alloc={alloc:#x} slot={:#x} data={:#x} vt={:#x} epoch={epoch}",
+                alloc + ANCHOR_SLOT_OFF, pair[0], pair[1]
+            ),
+            "RETIRE" => warn!(
+                "[COWANCHOR] RETIRE site=retire dom={dom} alloc={alloc:#x} slot={:#x} data={:#x} vt={:#x} epoch={epoch}",
+                alloc + ANCHOR_SLOT_OFF, pair[0], pair[1]
+            ),
+            "CLONE" => warn!(
+                "[COWANCHOR] CLONE site=clone dom={dom} alloc={alloc:#x} slot={:#x} data={:#x} vt={:#x} epoch={epoch}",
+                alloc + ANCHOR_SLOT_OFF, pair[0], pair[1]
+            ),
+            "BAD" => {
+                // fix7 anti-truncation (lead m02773): forensic fields FRONT-LOADED
+                // (tail cut keeps the fingerprint) + BADCOPY re-emit after a short
+                // spin (1ms approximation) = two-line survival for serial death.
+                warn!(
+                    "[COWANCHOR] BAD slot={:#x} data={:#x} vt={:#x} epoch={epoch} site=detach dom={dom} alloc={alloc:#x}",
+                    alloc + ANCHOR_SLOT_OFF, pair[0], pair[1]
+                );
+                for _ in 0..10000 {
+                    core::hint::spin_loop();
+                }
+                warn!(
+                    "[COWANCHOR] BADCOPY slot={:#x} data={:#x} vt={:#x} epoch={epoch} site=detach dom={dom} alloc={alloc:#x}",
+                    alloc + ANCHOR_SLOT_OFF, pair[0], pair[1]
+                );
+            }
+            _ => warn!(
+                "[COWANCHOR] {} site={} dom={dom} alloc={alloc:#x} slot={:#x} data={:#x} vt={:#x} epoch={epoch}",
+                kind, kind, alloc + ANCHOR_SLOT_OFF, pair[0], pair[1]
+            ),
+        }
+        return true;
+    }
+    false
+}
+
+/// Raw forensic word dump of the FrameAllocation pointee (warn forensics only,
+/// never gates control flow). Extent = the whole object = 6 qwords, kept
+/// in-bounds by the size_of::<FrameAllocation>() == 48 pin above. Word map
+/// (DWARF-verified, rustc reordered): [0)=release.deallocate (fn-ptr niche: 0
+/// when release is None) [1)=release.align [2..4)=_anchor(data,vt) (vt niche:
+/// 0 when None) [4)=base [5)=bytes.
+fn alloc_dump(allocation: &FrameAllocation) -> [usize; 6] {
+    let addr = allocation as *const FrameAllocation as usize;
+    let mut out = [0usize; 6];
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = unsafe { (addr.wrapping_add(i * 8) as *const usize).read() };
+    }
+    out
+}
+
 impl Drop for FrameAllocation {
     fn drop(&mut self) {
+        crate::dr_watch::arm_retire(self as *const _ as usize);
+        if self._anchor.is_some() {
+            let pair = anchor_slot_words(self);
+            if anchor_word_ok(pair[0]) && anchor_word_ok(pair[1]) {
+                cowanchor_log("RETIRE", "retire-drop", self as *const _ as usize, pair);
+            } else {
+                cowanchor_log("BAD", "retire-drop", self as *const _ as usize, pair);
+            }
+        }
         if let Some(release) = self.release.take() {
             (release.deallocate)(self.base, release.align);
         }
@@ -97,9 +228,29 @@ fn release_data_frame(paddr: PhysAddr, align: usize) {
 
 impl FrameLease {
     /// Looks up the provider capability retained by this allocation, including
-    /// subleases. It grants no ownership beyond the lifetime of this lease.
-    pub(crate) fn provider<T: Any + Send + Sync>(&self) -> Option<&T> {
-        self.allocation._anchor.as_ref()?.downcast_ref()
+    /// subleases. The returned handle pins the provider object (`_anchor`) for
+    /// as long as the caller holds it: it stays valid across blocking copies and
+    /// publications even when the page cache retires the anchor concurrently.
+    /// This closes the unanchored-borrow UAF window where a bare `&T` could
+    /// dangle once `_anchor`'s Arc was dropped by the retirement path.
+    pub(crate) fn provider<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
+        // [COWANCHOR] read-side sentinel (fix3 post-run-3 batch item ③): the
+        // typed Option match is the only None/Some authority (representation-
+        // defined niche), then the raw pair's pointer domain is validated
+        // BEFORE the clone — the r3 wild write parked a 0x1 residue in the
+        // data half and the clone died at `lock incq` (fix3_r03_fork200,
+        // rip=0xffffffff8082455e). A corrupt slot degrades to a defensive
+        // None: `cached_source.is_none()` is already a legal branch in
+        // prepare_cow_fault_inner (raw-copy path), so semantics are preserved
+        // and the #PF becomes a [COWANCHOR] BAD diagnosis instead of a death.
+        let anchor = self.allocation._anchor.as_ref()?;
+        let pair = anchor_slot_words(&self.allocation);
+        if !anchor_word_ok(pair[0]) || !anchor_word_ok(pair[1]) {
+            cowanchor_log("BAD", "clone-cow", &*self.allocation as *const FrameAllocation as usize, pair);
+            return None;
+        }
+        cowanchor_log("CLONE", "clone-cow", &*self.allocation as *const FrameAllocation as usize, pair);
+        anchor.clone().downcast::<T>().ok()
     }
 
     pub(super) fn is_exclusive_base_allocation(&self) -> bool {
@@ -133,15 +284,35 @@ impl FrameLease {
         if bytes == 0 {
             return None;
         }
+        let allocation = Arc::new(FrameAllocation {
+            base: paddr,
+            bytes,
+            release: None,
+            _anchor: anchor,
+        });
+        // [COWANCHOR] NEW + construction dump (batch item ②): 3-word lease +
+        // 6-word allocation dump = the 9 words of the anchoring capability;
+        // each extent in-bounds and layout-pinned above.
+        if allocation._anchor.is_some() {
+            let pair = anchor_slot_words(&allocation);
+            let alloc_addr = Arc::as_ptr(&allocation) as usize;
+            let kind = if anchor_word_ok(pair[0]) && anchor_word_ok(pair[1]) {
+                "NEW"
+            } else {
+                "BAD"
+            };
+            if cowanchor_log(kind, "framealloc-ctor", alloc_addr, pair) {
+                let d = alloc_dump(&allocation);
+                warn!(
+                    "[COWANCHOR] NEWDUMP alloc={alloc_addr:#x} lease={:#x} {:#x} {:#x} d={:#x} {:#x} {:#x} {:#x} {:#x} {:#x}",
+                    paddr.as_usize(), bytes, alloc_addr, d[0], d[1], d[2], d[3], d[4], d[5],
+                );
+            }
+        }
         Some(Self {
             paddr,
             bytes,
-            allocation: Arc::new(FrameAllocation {
-                base: paddr,
-                bytes,
-                release: None,
-                _anchor: anchor,
-            }),
+            allocation,
         })
     }
 
@@ -438,6 +609,16 @@ pub struct PageObject {
     /// reverse mapping has completed.  An evicting page cannot resume its
     /// cache eviction while this flag is false.
     eviction_tlb_ready: AtomicBool,
+    /// Plan B (SPEED-COW-REAP.md): sticky cross-address-space sharing witness.
+    /// Set the first time a mapping publication leaves keys from two distinct
+    /// `AddressSpaceId`s on this frame; once set it is never cleared before the
+    /// `PageObject` is dropped (full reclamation), so reap/fork churn cannot
+    /// reopen the COW `Updated` decide/act window.  While set, both
+    /// `exclusively_mapped_by` and `try_exclusive_write_flip` refuse the fast
+    /// path and every write fault copies.  Trade-off vs Linux
+    /// large-anonymous-folio semantics: an ever-shared frame loses the
+    /// single-MM folio-split reuse optimization as well (documented cost).
+    ever_shared: AtomicBool,
     /// Serializes the page-state check with mapping-ref and rmap publication.
     /// This is the Rust ownership boundary corresponding to Linux's page/rmap
     /// locking layer; it is deliberately independent from VMA publication and
@@ -464,6 +645,7 @@ impl PageObject {
             mapping_refs: core::sync::atomic::AtomicU32::new(0),
             writeback_generation: core::sync::atomic::AtomicU64::new(0),
             eviction_tlb_ready: AtomicBool::new(false),
+            ever_shared: AtomicBool::new(false),
             mapping_graph: RawSpinLock::new(()),
             rmap: RmapSet::default(),
         })
@@ -553,11 +735,64 @@ impl PageObject {
     /// forces a base-page COW copy.
     pub(crate) fn exclusively_mapped_by(&self, mm_id: AddressSpaceId) -> bool {
         let _graph = self.mapping_graph.lock_irqsave();
+        // Plan B: a frame that was ever shared across address spaces never
+        // re-qualifies, even after the foreign key detaches (reap churn is
+        // exactly the window the unlocked decide could misjudge).
+        if self.ever_shared.load(Ordering::Acquire) {
+            return false;
+        }
         if !matches!(self.state(), PageState::Present | PageState::LazyFree) {
             return false;
         }
         let mappings = self.mapping_refs.load(Ordering::Acquire);
         mappings != 0 && self.rmap.all_mappings_belong_to(mm_id, mappings)
+    }
+
+    /// Atomically decide the COW `Updated` fast path and flip the write bit
+    /// under one `mapping_graph` critical section.  Returns `true` when the
+    /// flip was applied (the frame stayed exclusive for the whole section);
+    /// `false` when the caller must fall back to the copy path.
+    ///
+    /// Closing the decide/act gap is required for correctness: publishing or
+    /// detaching a reverse-mapping key from another address space must never
+    /// interleave between the exclusivity test and the PTE write-enable, or
+    /// two address spaces can hold writable PTEs to one frame (double-sided
+    /// single-frame corruption, e.g. bash `& + wait` clobbering `bgpids`).
+    /// The check keeps Linux's large-anonymous-folio `mm_id` semantics: one
+    /// MM splitting a folio into several PTEs still counts as exclusive, so
+    /// the legal single-MM sharing optimization is preserved.
+    pub(crate) fn try_exclusive_write_flip<F>(&self, mm_id: AddressSpaceId, flip: F) -> bool
+    where
+        F: FnOnce() -> bool,
+    {
+        let _graph = self.mapping_graph.lock_irqsave();
+        // Plan B: ever-shared frames are disqualified from the fast path.
+        if self.ever_shared.load(Ordering::Acquire) {
+            return false;
+        }
+        if !matches!(self.state(), PageState::Present | PageState::LazyFree) {
+            return false;
+        }
+        let mappings = self.mapping_refs.load(Ordering::Acquire);
+        if mappings == 0 || !self.rmap.all_mappings_belong_to(mm_id, mappings) {
+            return false;
+        }
+        // Perform the write-enable while STILL holding the graph lock, so no
+        // concurrent publish/detach can make this frame shared in between.
+        flip()
+    }
+
+    /// Record that a mapping publication may have introduced cross-address-space
+    /// sharing of this frame.  Callers hold `mapping_graph` after `mapping_refs`
+    /// and the rmap keys are updated, so the verdict below is atomic with the
+    /// publication itself.  Idempotent; the bit is never cleared.
+    fn note_publish_under_graph(&self, mm_id: AddressSpaceId, mappings: u32) {
+        if self.ever_shared.load(Ordering::Relaxed) {
+            return;
+        }
+        if mappings > 1 && !self.rmap.all_mappings_belong_to(mm_id, mappings) {
+            self.ever_shared.store(true, Ordering::Release);
+        }
     }
 
     pub(crate) fn classify_publish_state(state: PageState) -> StarryResult {
@@ -645,6 +880,7 @@ impl PageObject {
                 return Err(FaultPteGuardError::SlotPublishFailed(StarryError::BadState));
             }
             self.mapping_refs.store(next_refs, Ordering::Release);
+            self.note_publish_under_graph(key.space_id, next_refs);
             Some((publication, key, current_refs))
         } else {
             None
@@ -700,6 +936,7 @@ impl PageObject {
                 match Self::classify_publish_state(self.state()) {
                     Ok(()) => {
                         self.mapping_refs.store(next, Ordering::Release);
+                        self.note_publish_under_graph(key.space_id, next);
                         Ok(())
                     }
                     Err(error) => {
@@ -787,6 +1024,9 @@ impl PageObject {
             };
             self.rmap.replace_reserved(old, new, reservation)?;
             self.mapping_refs.store(next, Ordering::Release);
+            for key in new {
+                self.note_publish_under_graph(key.space_id, next);
+            }
             current > 1 && next == 1
         };
         if became_exclusive && self.state() == PageState::LazyFree {
@@ -1057,6 +1297,15 @@ pub struct MappingSlot {
 }
 
 impl MappingSlot {
+    /// Warn-only page-slot check (fix3 slot-surface expansion): validate the
+    /// Arc<PageObject> handle word this slot owns — the same 0x1-residue
+    /// family that hit FrameAllocation._anchor targets sibling Arc slots.
+    pub(crate) fn probe_slot(&self, tag: &str) {
+        let slot = core::ptr::addr_of!(self.page) as usize;
+        let word = unsafe { (slot as *const usize).read() };
+        probe_arc_slot("ms-page", tag, slot, word);
+    }
+
     #[cfg(test)]
     pub(crate) fn new(
         mapping: MappingId,

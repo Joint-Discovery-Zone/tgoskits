@@ -8,7 +8,7 @@ use alloc::{
     sync::{Arc, Weak},
     vec::Vec,
 };
-use core::sync::atomic::AtomicBool;
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub(crate) use demand::InodeLoadVersion;
 pub use reader::InodeCacheReader;
@@ -100,6 +100,10 @@ pub struct InodeCache {
     inode_size: usize,
     pending_reads: BTreeMap<InodeNumber, Weak<AtomicBool>>,
 }
+
+/// fix7 rider (RSEXT4-INODE-GUARD): global monotonic diagnostic counter for
+/// the `InodeCache::modify` serialization guard.
+static INODE_GUARD_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 impl InodeCache {
     /// Creates an inode cache with at most `max_entries` resident records.
@@ -337,6 +341,7 @@ impl InodeCache {
             .get(&inode_num)
             .cloned()
             .ok_or(Ext4Error::corrupted())?;
+        self.guard_raw_inode_len(&cached)?;
         f(
             &mut cached.inode,
             Arc::make_mut(&mut cached.raw_inode).as_mut_slice(),

@@ -1,0 +1,26 @@
+06:48:00 FIX5 SOAK start max_rounds=12 round_timeout=900
+06:48:00 ROUND 1 start variant=fork200
+06:48:54 ROUND 1 storm_delta=701
+06:54:36 ROUND 1 HIT asv={} panic=True runA=False alive=True judges={'slothandle_bad': 0, 'slothandle_userval': 0, 'shadow_mismatch': 0, 'idxtree_bad': 0, 'idxtree_badentry': 0, 'cowanchor_bad': 2, 'irqcell_bad': 0}
+06:54:36 ARCHIVE rnd=1 variant=fork200 panic=True runA=False asv={} judges={'slothandle_bad': 0, 'slothandle_userval': 0, 'shadow_mismatch': 0, 'idxtree_bad': 0, 'idxtree_badentry': 0, 'cowanchor_bad': 2, 'irqcell_bad': 0} -> /workspace/tgoskits/verify-artifacts/fix5_r01_fork200.log
+06:54:41 ROUND 2 start variant=fork200
+06:55:33 ROUND 2 storm_delta=624
+07:10:42 ROUND 2 timeout asv={} panic=False runA=False judges={'slothandle_bad': 0, 'slothandle_userval': 0, 'shadow_mismatch': 0, 'idxtree_bad': 0, 'idxtree_badentry': 0, 'cowanchor_bad': 0, 'irqcell_bad': 0}
+07:10:42 ARCHIVE rnd=2 variant=fork200 panic=False runA=False asv={} judges={'slothandle_bad': 0, 'slothandle_userval': 0, 'shadow_mismatch': 0, 'idxtree_bad': 0, 'idxtree_badentry': 0, 'cowanchor_bad': 0, 'irqcell_bad': 0} -> /workspace/tgoskits/verify-artifacts/fix5_r02_fork200.log
+07:10:47 ROUND 3 start variant=mixed
+07:11:59 ROUND 3 storm_delta=337
+07:27:08 ROUND 3 timeout asv={} panic=False runA=False judges={'slothandle_bad': 0, 'slothandle_userval': 0, 'shadow_mismatch': 0, 'idxtree_bad': 0, 'idxtree_badentry': 0, 'cowanchor_bad': 0, 'irqcell_bad': 0}
+07:27:08 ARCHIVE rnd=3 variant=mixed panic=False runA=False asv={} judges={'slothandle_bad': 0, 'slothandle_userval': 0, 'shadow_mismatch': 0, 'idxtree_bad': 0, 'idxtree_badentry': 0, 'cowanchor_bad': 0, 'irqcell_bad': 0} -> /workspace/tgoskits/verify-artifacts/fix5_r03_mixed.log
+07:27:13 ROUND 4 start variant=fork200
+07:28:08 ROUND 4 storm_delta=568
+07:43:18 ROUND 4 timeout asv={} panic=False runA=False judges={'slothandle_bad': 0, 'slothandle_userval': 0, 'shadow_mismatch': 0, 'idxtree_bad': 0, 'idxtree_badentry': 0, 'cowanchor_bad': 0, 'irqcell_bad': 0}
+07:43:18 ARCHIVE rnd=4 variant=fork200 panic=False runA=False asv={} judges={'slothandle_bad': 0, 'slothandle_userval': 0, 'shadow_mismatch': 0, 'idxtree_bad': 0, 'idxtree_badentry': 0, 'cowanchor_bad': 0, 'irqcell_bad': 0} -> /workspace/tgoskits/verify-artifacts/fix5_r04_fork200.log
+07:43:23 ROUND 5 start variant=fork200
+07:44:23 ROUND 5 storm_delta=610
+07:59:34 ROUND 5 timeout asv={} panic=False runA=False judges={'slothandle_bad': 0, 'slothandle_userval': 0, 'shadow_mismatch': 0, 'idxtree_bad': 0, 'idxtree_badentry': 0, 'cowanchor_bad': 0, 'irqcell_bad': 0}
+07:59:34 ARCHIVE rnd=5 variant=fork200 panic=False runA=False asv={} judges={'slothandle_bad': 0, 'slothandle_userval': 0, 'shadow_mismatch': 0, 'idxtree_bad': 0, 'idxtree_badentry': 0, 'cowanchor_bad': 0, 'irqcell_bad': 0} -> /workspace/tgoskits/verify-artifacts/fix5_r05_fork200.log
+07:59:39 ROUND 6 start variant=mixed
+08:00:52 ROUND 6 storm_delta=584
+08:01:32 ROUND 6 HIT asv={} panic=True runA=False alive=True judges={'slothandle_bad': 0, 'slothandle_userval': 0, 'shadow_mismatch': 0, 'idxtree_bad': 0, 'idxtree_badentry': 0, 'cowanchor_bad': 2, 'irqcell_bad': 0}
+08:01:32 ARCHIVE rnd=6 variant=mixed panic=True runA=False asv={} judges={'slothandle_bad': 0, 'slothandle_userval': 0, 'shadow_mismatch': 0, 'idxtree_bad': 0, 'idxtree_badentry': 0, 'cowanchor_bad': 2, 'irqcell_bad': 0} -> /workspace/tgoskits/verify-artifacts/fix5_r06_mixed.log
+08:01:37 ROUND 7 start variant=fork200

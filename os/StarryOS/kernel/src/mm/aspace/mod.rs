@@ -1846,6 +1846,7 @@ impl AddrSpace {
                         live_targets,
                         range.start,
                         range.size,
+                        range.exec_related,
                     )
                     .map_err(Self::map_tlb_shootdown_error)?;
                 }
@@ -3006,9 +3007,21 @@ impl AddrSpace {
         match replacement {
             None => {
                 let updated = 'update: {
-                    let Some(current) = self.mapping_slots.get(&key).cloned() else {
+                    let Some(held) = self.mapping_slots.get(&key) else {
                         break 'update Err(StarryError::BadState);
                     };
+                    // [COWANCHOR] clone-face bracket (slot-surface expansion):
+                    // validate the map-held Arc<MappingSlot> handle word and
+                    // the slot's page word before Arc::clone (the r9
+                    // Arc<MappingSlot>::clone death face). Warn-only.
+                    crate::mm::aspace::objects::probe_arc_slot(
+                        "ms-map",
+                        "fault-finish",
+                        held as *const _ as usize,
+                        unsafe { (held as *const Arc<MappingSlot> as *const usize).read() },
+                    );
+                    held.probe_slot("fault-finish");
+                    let current = held.clone();
                     if previous
                         .as_ref()
                         .is_none_or(|prev| !Arc::ptr_eq(prev, &current))
@@ -3333,6 +3346,18 @@ impl AddrSpace {
         };
 
         if let Some(previous) = &previous {
+            // [COWANCHOR] drop-face bracket (slot-surface expansion): probe
+            // the map-held handle word and the slot's page word before the
+            // retirement remove — the dec-side death face warns first.
+            if let Some(held) = self.mapping_slots.get(&key) {
+                crate::mm::aspace::objects::probe_arc_slot(
+                    "ms-map",
+                    "remove",
+                    held as *const _ as usize,
+                    unsafe { (held as *const Arc<MappingSlot> as *const usize).read() },
+                );
+                held.probe_slot("remove");
+            }
             let Some(current) = self.mapping_slots.remove(&key) else {
                 return Err(StarryError::BadState);
             };
@@ -6192,6 +6217,23 @@ impl AddrSpace {
             protected: u32::try_from(protected_leaves).unwrap_or(u32::MAX),
             ..PteDelta::default()
         });
+        // `protect_range` only flushes the calling CPU's TLB. A JIT that
+        // switches a code page between writable and executable on one CPU
+        // while another CPU executes it would keep the stale translation and
+        // fault on the old permission. Publish the whole protected range to
+        // every CPU that may have it loaded.
+        //
+        // mm-ab fix2: only an old-or-new executable protection change needs
+        // the cross-modifying-code serialization on every CPU. Data-only
+        // changes still invalidate translations everywhere but skip that
+        // serialization.
+        let exec_related = flags.contains(MappingFlags::EXECUTE)
+            || protection_preimage
+                .iter()
+                .any(|leaf| leaf.flags.contains(MappingFlags::EXECUTE));
+        if let Some(tlb_range) = TlbRange::new(start, size) {
+            mutation.add_tlb_range(tlb_range.with_exec_related(exec_related));
+        }
         let split_slots = splits
             .iter()
             .map(|split| split.child_slots.len().saturating_sub(1))
@@ -6922,6 +6964,7 @@ impl AddrSpace {
                 live_targets,
                 range.start,
                 range.size(),
+                true,
             )
             .is_err()
         {

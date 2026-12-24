@@ -2,7 +2,7 @@
 
 mod context;
 
-pub use context::{ErrorContext, FeatureSet};
+pub use context::{ErrorContext, FeatureSet, RawHead};
 
 /// Broad category of an ext4 filesystem operation failure.
 ///

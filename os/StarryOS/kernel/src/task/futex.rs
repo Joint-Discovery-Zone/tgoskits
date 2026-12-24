@@ -184,6 +184,29 @@ const WAIT_QUEUED: u8 = 2;
 const WAIT_WOKEN: u8 = 3;
 const WAIT_CANCELLED: u8 = 4;
 
+/// Outcome of the cancellation side of the `WAIT_QUEUED` phase election.
+///
+/// [`ThreadWaitState::mark_cancelled`] and [`ThreadWaitState::mark_woken`]
+/// both transition `WAIT_QUEUED` with a CAS, so exactly one side retires
+/// the generation. A cancellation that loses must report
+/// [`WaiterCancellation::AlreadyWoken`] so the caller completes the wait as
+/// woken: the winning waker has already counted and queued its wake, and
+/// reporting the wait as cancelled would silently drop it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum WaiterCancellation {
+    /// This caller retired the generation as cancelled.
+    Cancelled,
+    /// A waker had already elected this generation.
+    AlreadyWoken,
+}
+
+impl WaiterCancellation {
+    /// Whether a waker had already elected the generation.
+    fn woken_by_waker(self) -> bool {
+        self == Self::AlreadyWoken
+    }
+}
+
 /// Generation-bearing wait state embedded in every Starry thread.
 ///
 /// Queue entries retain a checked [`UserTaskRef`], so this storage cannot be
@@ -635,12 +658,18 @@ impl WaitQueue {
 
     fn begin_repark_with(
         begin: impl FnOnce() -> Result<CurrentParkStart, scheduler::thread::TaskError>,
-        cleanup: impl FnOnce(),
+        cleanup: impl FnOnce() -> WaiterCancellation,
     ) -> Result<CurrentParkStart, FutexAccessError> {
         match begin() {
             Ok(start) => Ok(start),
             Err(error) => {
-                cleanup();
+                // A waker may have elected this generation while park setup
+                // failed. Surface the sticky notification so the caller's
+                // `Notified if is_woken` arm completes the wait as woken
+                // instead of dropping an already counted wake.
+                if cleanup().woken_by_waker() {
+                    return Ok(CurrentParkStart::Notified);
+                }
                 Err(map_park_error(error))
             }
         }

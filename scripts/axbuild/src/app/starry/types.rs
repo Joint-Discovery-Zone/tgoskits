@@ -79,6 +79,7 @@ pub(crate) enum RootfsPreparation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DefaultRootfsPreparation {
     pub(crate) min_free_mib: u64,
+    pub(crate) cache_inputs: Vec<PathBuf>,
 }
 
 impl Default for RootfsPreparation {
@@ -91,6 +92,7 @@ impl Default for DefaultRootfsPreparation {
     fn default() -> Self {
         Self {
             min_free_mib: DEFAULT_ROOTFS_MIN_FREE_MIB,
+            cache_inputs: Vec::new(),
         }
     }
 }
@@ -111,6 +113,9 @@ pub(crate) struct RootfsPreparationConfig {
     /// writes (package installs, logs, temporary files).
     #[serde(default)]
     pub(crate) min_free_mib: Option<u64>,
+    /// Workspace-relative files determining the prebuild output.
+    #[serde(default)]
+    pub(crate) cache_inputs: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]

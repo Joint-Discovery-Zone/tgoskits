@@ -51,18 +51,28 @@ pub(super) struct CowPageIndexReservation {
 }
 
 impl CowPageIndexReservation {
+    pub(super) const fn empty() -> Self {
+        Self {
+            prepared: None,
+            retired: None,
+            retired_owner: None,
+        }
+    }
+
     pub(super) fn try_with_capacity(capacity: usize) -> StarryResult<Self> {
         let prepared = match capacity {
             0 => None,
-            1 => Some(
-                Box::try_new(Node {
+            1 => {
+                let n = Box::try_new(Node {
                     entry: None,
                     left: None,
                     right: None,
                     height: 1,
                 })
-                .map_err(|_| StarryError::NoMemory)?,
-            ),
+                .map_err(|_| StarryError::NoMemory)?;
+                nshist_log(core::ptr::from_ref(&*n) as usize as u64, false); // [PROBE7] alloc
+                Some(n)
+            }
             _ => return Err(StarryError::BadState),
         };
         Ok(Self {
@@ -73,9 +83,67 @@ impl CowPageIndexReservation {
     }
 
     fn retire(&mut self, mut node: Box<Node>) {
-        debug_assert!(node.left.is_none() && node.right.is_none());
+        if node.left.is_some() || node.right.is_some() {
+            // Release-mode guard: a retired node must already be unlinked.
+            // Leaking beats corrupting the retirement chain with a node whose
+            // subtree may still be reachable from the live tree.
+            warn!("COW retire of a linked node leaked it instead of freeing");
+            core::mem::forget(node);
+            return;
+        }
         node.right = self.retired.take();
         self.retired = Some(node);
+    }
+
+    /// Zero-allocation merge of `other`'s deferred storage into `self`.
+    /// Only pointer surgery happens here, so this is legal under the
+    /// IRQ-saving index guard: no allocator destructor runs.
+    fn absorb(&mut self, mut other: Self) -> Option<CowPageIndexOwner> {
+        // Unowned prepared storage joins the retirement chain as a plain node.
+        if let Some(mut node) = other.prepared.take() {
+            node.right = self.retired.take();
+            self.retired = Some(node);
+        }
+        // Splice the other chain in front of ours, node by node.
+        let mut chain = other.retired.take();
+        while let Some(mut node) = chain {
+            chain = node.right.take();
+            node.right = self.retired.take();
+            self.retired = Some(node);
+        }
+        if self.retired_owner.is_none() {
+            self.retired_owner = other.retired_owner.take();
+            None
+        } else {
+            other.retired_owner.take()
+        }
+    }
+}
+
+impl Drop for Node {
+    fn drop(&mut self) {
+        nshist_log(self as *const _ as usize as u64, true); // [PROBE7] free
+        // [PROBE8][SHADOW] P-SHADOW retirement-window check (fix3 建议3): the
+        // unlink -> drain-drop graveyard window is where the NSPROXY x13 family
+        // wild-writes an owner slot; today that write surfaces only when the drop
+        // glue decrements the garbage (Arc drop_slow WRITE 0x1). Comparing the
+        // live owner against the last-legitimate shadow HERE moves the warn ahead
+        // of the drop glue. WARN-ONLY: control flow unchanged.
+        // HARD SKIP: entry:None = absorbed prepared storage whose shadow bytes
+        // are uninitialized garbage; checking it floods false positives.
+        if let Some(entry) = &self.entry {
+            let live = entry.owner_raw();
+            if live != entry.shadow_owner {
+                warn!(
+                    "[SHADOW] MISMATCH node={:#x} key={:#x} phase=retire-drop live_owner={:#x}:{:#x} shadow={:#x}:{:#x}",
+                    self as *const _ as usize,
+                    entry.paddr.as_usize(),
+                    live[0], live[1],
+                    entry.shadow_owner[0], entry.shadow_owner[1]
+                );
+                nshist_dump(self as *const _ as usize); // [PROBE7/8] alloc/free replay
+            }
+        }
     }
 }
 
@@ -98,6 +166,11 @@ pub(super) struct CowPageIndex {
     root: Link,
     prune_after: Option<usize>,
     pub(super) zero_page: Option<Arc<PageObject>>,
+    /// Retirement graveyard: deferred-drop storage for everything unlinked
+    /// from this index. Items stay allocated until the next safe-point drain
+    /// ([`Self::take_graveyard`]), so a reader racing one operation cycle
+    /// still finds live memory instead of a reused allocation.
+    graveyard: CowPageIndexReservation,
 }
 
 impl CowPageIndex {
@@ -106,7 +179,36 @@ impl CowPageIndex {
             root: None,
             prune_after: None,
             zero_page: None,
+            graveyard: CowPageIndexReservation::empty(),
         }
+    }
+
+    /// Defers destruction of retired storage to the next safe-point drain.
+    /// Returns an owner that did not fit; the caller must drop it outside
+    /// every guard.
+    pub(super) fn bury(
+        &mut self,
+        reservation: CowPageIndexReservation,
+    ) -> Option<CowPageIndexOwner> {
+        self.graveyard.absorb(reservation)
+    }
+
+    /// Defers a displaced owner the same way.
+    pub(super) fn bury_owner(
+        &mut self,
+        owner: CowPageIndexOwner,
+    ) -> Option<CowPageIndexOwner> {
+        if self.graveyard.retired_owner.is_none() {
+            self.graveyard.retired_owner = Some(owner);
+            None
+        } else {
+            Some(owner)
+        }
+    }
+
+    /// Swaps the accumulated graveyard out for a fresh one.
+    pub(super) fn take_graveyard(&mut self) -> CowPageIndexReservation {
+        core::mem::replace(&mut self.graveyard, CowPageIndexReservation::empty())
     }
 
     #[cfg(all(test, axtest))]
@@ -134,6 +236,79 @@ impl CowPageIndex {
         let mut link = self.root.as_deref();
         let mut found = None;
         while let Some(node) = link {
+            let node_addr = node as *const Node as usize;
+            let d = node_dump(node_addr);
+            // [PROBE8][IDXTREE] P-IDX M2: owner-slot pointer-form check (Tier-1).
+            // Intercepts the R6 family (entry Arc slot = 0x1) BEFORE the refcount
+            // `lock incq` write-through, turning crash forensics into a runtime warn.
+            let owner = unsafe { core::ptr::read((node_addr + OWNER_SLOT_OFF) as *const [usize; 2]) };
+            // [PROBE8][SHADOW] P-SHADOW v1.1 (FULL 16B) shadow-compare: live owner vs last-
+            // legitimate shadow. 16B = discriminant word + pointer word (CowPageIndexOwner no
+            // niche). Catches BOTH a pointer-word write AND an `owner+8` discriminant-only flip
+            // (Pending<->Published => drop-glue misclassification => refcount skew => delayed UAF)
+            // that the first-8B view would miss. FOREIGN owner write that missed the shadow
+            // => MISMATCH => nshist_dump conviction.
+            let shadow = unsafe { core::ptr::read((node_addr + SHADOW_SLOT_OFF) as *const [usize; 2]) };
+            if shadow != owner {
+                warn!(
+                    "[SHADOW] MISMATCH node={:#x} key={:#x} live_owner={:#x}:{:#x} shadow={:#x}:{:#x}",
+                    node_addr, node.key(), owner[0], owner[1], shadow[0], shadow[1]
+                );
+                nshist_dump(node_addr);
+            }
+            // [PROBE8][IDXTREE] P-IDX M2 anchor fix (post-0707cbb96 16B owner): the
+            // owner slot is (discriminant word, pointer word) — owner[0] is a TAG in
+            // {0=Pending, 1=Published}, NOT a pointer. The pre-16B form check on
+            // owner[0] flagged the legal discriminant 1 on every Published entry
+            // (fix3_r01..r12 first run VOIDED: 10k-17k BAD-ENTRY/round val==0x1 with
+            // [SHADOW] MISMATCH==0 => value equals last-legitimate shadow => probe
+            // anchor defect per PROBE8-DESIGN 5.2 误报复核, not corruption). The form
+            // check now targets the POINTER word owner[1] (R6-family 0x1/0x10 garbage
+            // lands there); the tag word is checked only against its legal domain, and
+            // in-band tag flips (Pending<->Published) remain P-SHADOW's job.
+            if owner[0] > 1 {
+                warn!(
+                    "[IDXTREE] BAD-ENTRY node={:#x} key={:#x} slot_off={:#x} val={:#x} kind=owner-tag",
+                    node_addr, node.key(), OWNER_SLOT_OFF, owner[0]
+                );
+                warn!(
+                    "[IDXTREE] BAD-ENTRY entry-dump d0={:#x} d1={:#x} d2={:#x} d3={:#x}",
+                    d[0], d[1], d[2], d[3]
+                );
+                nshist_dump(node_addr); // [PROBE7/8] alloc/free history replay
+                return found;
+            }
+            if owner_check(owner[1]) {
+                warn!(
+                    "[IDXTREE] BAD-ENTRY node={:#x} key={:#x} slot_off={:#x} val={:#x} kind=owner-ptr",
+                    node_addr, node.key(), OWNER_SLOT_OFF + 8, owner[1]
+                );
+                warn!(
+                    "[IDXTREE] BAD-ENTRY entry-dump d0={:#x} d1={:#x} d2={:#x} d3={:#x}",
+                    d[0], d[1], d[2], d[3]
+                );
+                nshist_dump(node_addr); // [PROBE7/8] alloc/free history replay
+                return found;
+            }
+            // [PROBE8][IDXTREE] P-IDX M2 anchor fix 2 (post-e50b5434d entry growth):
+            // shadow_owner [usize;2] at entry+32 grew the entry 32B->48B, silently
+            // moving left/right from +32/+40 to +48/+56 — raw d[4],d[5] are now the
+            // SHADOW words, not links (fix3 run-2 r01 flood: 4430 "BAD node="
+            // slotL=0x1 slotR=heap-ptr = duplicated owner/shadow pair; [SHADOW]
+            // MISMATCH==0 => legal values => 误报复核, run-2 VOIDED; masked in run-1
+            // by the owner-check `return found` short-circuit). Links are read via
+            // offset_of!(Node, left/right) — compile-time anchored, immune to later
+            // field shifts ("任何后续字段插入都会静默挪位").
+            let link_l = unsafe { core::ptr::read((node_addr + LINK_LEFT_OFF) as *const usize) };
+            let link_r = unsafe { core::ptr::read((node_addr + LINK_RIGHT_OFF) as *const usize) };
+            if link_check(link_l) || link_check(link_r) {
+                warn!(
+                    "[IDXTREE] BAD node={:#x} key={:#x} slotL={:#x} slotR={:#x} kind=link nodedump={:#x} {:#x} {:#x} {:#x} {:#x} {:#x} {:#x} {:#x} {:#x}",
+                    node_addr, node.key(), link_l, link_r, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8]
+                );
+                nshist_dump(node_addr); // [PROBE7] alloc/free history replay
+                return found;
+            }
             if node.key() >= key {
                 found = Some(node);
                 link = node.left.as_deref();
@@ -292,8 +467,7 @@ impl CowPageIndex {
             if !node.entry().owner.owns(page) {
                 return Err(CowPageIndexInsertError::Invalid(StarryError::BadState));
             }
-            return Ok(Some(core::mem::replace(
-                &mut node.entry_mut().owner,
+            return Ok(Some(node.entry_mut().replace_owner(
                 CowPageIndexOwner::Published(Arc::downgrade(page)),
             )));
         }
@@ -321,10 +495,7 @@ impl CowPageIndex {
         if !entry.owner.owns(page) || page.mapping_refs() == 0 {
             return Err(StarryError::BadState);
         }
-        Ok(core::mem::replace(
-            &mut entry.owner,
-            CowPageIndexOwner::Published(Arc::downgrade(page)),
-        ))
+        Ok(entry.replace_owner(CowPageIndexOwner::Published(Arc::downgrade(page))))
     }
 
     pub(super) fn discard_pending(
@@ -342,6 +513,136 @@ impl CowPageIndex {
         retired.retire(self.remove(key).expect("pending COW node was validated"));
         Ok(retired)
     }
+}
+
+
+// [PROBE7] Node heap alloc/free history ring (lock-free, irq-safe) per COW-RETIRE-SEMANTICS-AUDIT.md §5:
+// on an [IDXTREE] BAD hit, dump matching history to discriminate cross-domain stale-&mut UAF write
+// (bad node addr was freed then reused by another domain) vs wild-self write (node still alive).
+#[allow(dead_code)]
+const NSHIST_SZ: usize = 256;
+static NSHIST_ADDR: [core::sync::atomic::AtomicU64; NSHIST_SZ] = [const { core::sync::atomic::AtomicU64::new(0) }; NSHIST_SZ];
+static NSHIST_SEQ: [core::sync::atomic::AtomicU64; NSHIST_SZ] = [const { core::sync::atomic::AtomicU64::new(0) }; NSHIST_SZ];
+static NSHIST_IDX: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+#[inline]
+fn nshist_log(addr: u64, kind_free: bool) {
+    use core::sync::atomic::Ordering::Relaxed;
+    let i = NSHIST_IDX.fetch_add(1, Relaxed) % NSHIST_SZ;
+    static SEQ: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(2);
+    let seq = SEQ.fetch_add(2, Relaxed) | if kind_free { 1 } else { 0 };
+    NSHIST_ADDR[i].store(addr, Relaxed);
+    NSHIST_SEQ[i].store(seq, Relaxed);
+}
+
+// [PROBE7] dump ring entries matching the inspected node (same addr or same 4K page window) + last events.
+#[cold]
+#[inline(never)]
+fn nshist_dump(node: usize) {
+    use core::sync::atomic::Ordering::Relaxed;
+    warn!("[IDXTREE] HIST-DUMP node={:#x} (seq kind: 0=alloc 1=free):", node);
+    let mut shown = 0usize;
+    let idx = NSHIST_IDX.load(Relaxed);
+    for k in 0..NSHIST_SZ {
+        let i = (idx + NSHIST_SZ - 1 - k) % NSHIST_SZ;
+        let a = NSHIST_ADDR[i].load(Relaxed);
+        if a == 0 {
+            continue;
+        }
+        let sq = NSHIST_SEQ[i].load(Relaxed);
+        if a == node as u64 || (a & !0xfff) == ((node as u64) & !0xfff) {
+            warn!("[IDXTREE] HIST-MATCH seq={} kind={} addr={:#x}", sq >> 1, sq & 1, a);
+            shown += 1;
+        }
+    }
+    if shown == 0 {
+        warn!("[IDXTREE] HIST-MATCH none for {:#x}", node);
+    }
+    warn!("[IDXTREE] HIST-TAIL last 8:");
+    for k in 0..8.min(NSHIST_SZ) {
+        let i = (idx + NSHIST_SZ - 1 - k) % NSHIST_SZ;
+        let a = NSHIST_ADDR[i].load(Relaxed);
+        let sq = NSHIST_SEQ[i].load(Relaxed);
+        if a != 0 {
+            warn!("[IDXTREE] HIST-T seq={} kind={} addr={:#x}", sq >> 1, sq & 1, a);
+        }
+    }
+}
+
+// [PROBE8][IDXTREE] P-IDX: entry.owner pointer-form check (I1/I2/I3/I4, Tier-1).
+// Owner word offset anchored at COMPILE time (PROBE8-DESIGN 1.1: forbid cell
+// counting) = offset_of!(Node, entry) + offset_of!(CowPageIndexEntry, owner).
+const OWNER_SLOT_OFF: usize =
+    core::mem::offset_of!(Node, entry) + core::mem::offset_of!(CowPageIndexEntry, owner);
+
+// true = BAD. Flags ONLY unambiguous corruption of a pointer word; never derefs
+// the suspect value (R-e). Legit forms pass: kernel-heap Arc/Weak ptr, the
+// Weak::new() sentinel (usize::MAX, I4), and the 0/None niche. Integer slots
+// (paddr/size/height) are never checked (PROBE8-DESIGN guardrail #2); the owner
+// tag word is domain-checked (>1 = BAD) at the call site, not form-checked here.
+// [PROBE8][SHADOW] shadow slot offset (compiled-time anchored, beside owner).
+const SHADOW_SLOT_OFF: usize = core::mem::offset_of!(Node, entry)
+    + core::mem::offset_of!(CowPageIndexEntry, shadow_owner);
+// [PROBE8][IDXTREE] link slot offsets (compile-time anchored). CAUTION: raw-qword
+// indices into a node (d[N]) go stale on any entry growth — the shadow_owner
+// insertion moved left/right from +32/+40 to +48/+56 (fix3 run-2 "BAD node="
+// misfire on shadow words). Prefer offset_of! anchors over d[N].
+const LINK_LEFT_OFF: usize = core::mem::offset_of!(Node, left);
+const LINK_RIGHT_OFF: usize = core::mem::offset_of!(Node, right);
+
+// [PROBE8][IDXTREE] Layout pins (fix3 anchor audit, lead order 2026-12-22):
+// every offset the M2 checker and the forensic dump assume is pinned at
+// COMPILE time. repr(Rust) may reorder fields and any insertion may grow the
+// entry (the e50b5434d incident: entry 32B->48B silently moved left/right and
+// d[4],d[5] became shadow words) — from now on such drift must break the
+// BUILD, not the anchor. Includes Option<CowPageIndexEntry> niche-transparency:
+// OWNER/SHADOW_SLOT_OFF add bare-entry offsets onto the Option field.
+const _: () = assert!(core::mem::size_of::<CowPageIndexEntry>() == 48);
+const _: () = assert!(core::mem::offset_of!(CowPageIndexEntry, owner) == 0);
+const _: () = assert!(core::mem::offset_of!(CowPageIndexEntry, paddr) == 16);
+const _: () = assert!(core::mem::offset_of!(CowPageIndexEntry, size) == 24);
+const _: () = assert!(core::mem::offset_of!(CowPageIndexEntry, shadow_owner) == 32);
+const _: () = assert!(core::mem::size_of::<Option<CowPageIndexEntry>>() == 48);
+const _: () = assert!(core::mem::size_of::<Node>() == 72);
+const _: () = assert!(core::mem::offset_of!(Node, entry) == 0);
+const _: () = assert!(core::mem::offset_of!(Node, left) == 48);
+const _: () = assert!(core::mem::offset_of!(Node, right) == 56);
+const _: () = assert!(core::mem::offset_of!(Node, height) == 64);
+const _: () = assert!(OWNER_SLOT_OFF == 0);
+const _: () = assert!(SHADOW_SLOT_OFF == 32);
+const _: () = assert!(LINK_LEFT_OFF == 48);
+const _: () = assert!(LINK_RIGHT_OFF == 56);
+
+fn owner_check(val: usize) -> bool {
+    if val == 0 { return false; }             // None / zero niche (I6 logged separately)
+    if val == usize::MAX { return false; }    // Weak::new() sentinel whitelist (I4)
+    if val < 0x1000 { return true; }           // small-int 0x1/0x10 -> R6 family (I3)
+    if (val & 7) != 0 { return true; }         // misaligned non-null (I1)
+    if val < 0xffff_8000_0000_0000usize || val >= 0xffff_c000_0000_0000usize {
+        return true;                           // out-of-kernel-heap domain (I2)
+    }
+    false
+}
+
+fn link_check(raw: usize) -> bool {
+    raw != 0
+        && ((raw & 7) != 0
+            || raw < 0xffff_8000_0000_0000usize
+            || raw > 0xffff_c000_0000_0000usize)
+}
+
+// Raw forensic word dump of a Node (warn forensics only, never gates control
+// flow). Extent = the whole node = 9 qwords, kept in-bounds by the
+// size_of::<Node>() == 72 pin below. Word map per the pinned layout:
+// [0..2)=owner(tag,ptr) [2)=paddr [3)=size [4..6)=shadow_owner(tag,ptr)
+// [6)=left [7)=right [8)=height. (Pre-e50b5434d this was 7 words with
+// d[4],d[5]=left,right — the stale map that fed the run-2 misfire.)
+fn node_dump(node_addr: usize) -> [usize; 9] {
+    let mut out = [0usize; 9];
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = unsafe { (node_addr.wrapping_add(i * 8) as *const usize).read() };
+    }
+    out
 }
 
 fn height(link: &Link) -> usize {
@@ -470,7 +771,7 @@ mod tests {
             .exact_mut(page.frame().paddr().as_usize())
             .unwrap()
             .entry_mut()
-            .owner = CowPageIndexOwner::Published(Arc::downgrade(&page));
+            .replace_owner(CowPageIndexOwner::Published(Arc::downgrade(&page)));
     }
 
     fn check_tree(link: &Link, before: Option<usize>, after: Option<usize>) -> (usize, usize) {
@@ -482,6 +783,31 @@ mod tests {
         assert!(left_height.abs_diff(right_height) <= 1);
         assert_eq!(node.height, 1 + left_height.max(right_height));
         (node.height, 1 + left_count + right_count)
+    }
+
+    #[axtest::axtest]
+    fn probe8_owner_word_order_nail() {
+        // [PROBE8][IDXTREE] (tag,ptr) word-order nail (fix3 anchor audit): the
+        // M2 checker treats owner_raw()[0] as the discriminant (legal {0,1}) and
+        // owner_raw()[1] as the pointer word. repr(Rust) enum layout is
+        // unspecified and stable Rust cannot offset_of enum payloads, so nail it
+        // here. A flipped order is LOUD (every legitimate pointer trips
+        // kind=owner-tag -> flood), never silent; this test makes it red in the
+        // suite as well.
+        let page = page(0x9000_0000, 0x1000);
+        let pending = CowPageIndexOwner::Pending(page.clone());
+        let published = CowPageIndexOwner::Published(Arc::downgrade(&page));
+        let rp = unsafe {
+            core::ptr::read(&pending as *const CowPageIndexOwner as *const [usize; 2])
+        };
+        let ru = unsafe {
+            core::ptr::read(&published as *const CowPageIndexOwner as *const [usize; 2])
+        };
+        assert!(rp[0] <= 1, "pending tag word must be small: {:#x}", rp[0]);
+        assert!(ru[0] <= 1, "published tag word must be small: {:#x}", ru[0]);
+        assert_ne!(rp[0], ru[0], "variants must differ in the tag word");
+        assert!(rp[1] > 1, "pending ptr word must be a pointer: {:#x}", rp[1]);
+        assert!(ru[1] > 1, "published ptr word must be a pointer: {:#x}", ru[1]);
     }
 
     #[axtest::axtest]

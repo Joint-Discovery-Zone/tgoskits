@@ -3,7 +3,7 @@ args = [
   "512M",
   "-nographic",
   "-machine",
-  "q35",
+  "q35,accel=kvm:tcg",
   "-device",
   "nvme,drive=disk0,serial=tgoskits,max_ioqpairs=64,msix_qsize=65",
   "-drive",
