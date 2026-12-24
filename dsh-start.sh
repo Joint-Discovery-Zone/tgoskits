@@ -12,6 +12,18 @@
 #   bash dsh-start.sh --no-build # skip cargo build (still syncs ESP from existing bin)
 #   bash dsh-start.sh --sse4     # legacy CPU flags (+ssse3,+sse4.1,+sse4.2,+popcnt)
 #   bash dsh-start.sh --check    # preflight + helper gen + koffi guard only, no boot
+#   bash dsh-start.sh --require-kvm  # fail instead of falling back to TCG
+#   bash dsh-start.sh --instrument   # node-startup samplers + post-start microbench
+#
+# KVM: accel=kvm is selected automatically when /dev/kvm can be opened. Inside
+#   the dev container /dev/kvm is blocked by the device cgroup (open() = EPERM
+#   even as root), so QEMU used to SILENTLY fall back to tcg ("Permission
+#   denied ... falling back to tcg" in /tmp/qemu-dsh.log). Enable real KVM by
+#   giving the container the device: "runArgs": ["--device=/dev/kvm"] in
+#   .devcontainer/devcontainer.json (already added there), or docker run
+#   --device /dev/kvm (or --privileged), then rebuild the container. Without
+#   KVM the script prints a loud warning and continues under TCG with longer
+#   timeouts (or aborts with --require-kvm).
 #
 # Notes (hard-won lessons baked in):
 #   * ESP sync is MANDATORY: `cargo xtask starry build` only refreshes starryos.bin,
@@ -29,8 +41,28 @@
 #     repairs them via debugfs if a rebuild reintroduced SSE4.1. Copies absent
 #     from the image are skipped with a note (warn-only, never fatal): the guard
 #     only looks INSIDE the rootfs image via debugfs and never touches host paths.
+# ---- 运行环境硬前置（清晰中文报错；FAQ 见 QUICKSTART.md）----
+if [ -z "${BASH_VERSION:-}" ]; then
+  if command -v bash >/dev/null 2>&1; then exec bash "$0" "$@"; fi
+  echo "FATAL: 本脚本需要 bash，但当前 shell 不是 bash 且系统里找不到 bash。" >&2
+  echo "  修复：apt-get install -y bash，然后用 'bash dsh-start.sh' 运行。" >&2
+  exit 1
+fi
+if [ "${BASH_VERSINFO[0]}" -lt 4 ]; then
+  echo "FATAL: bash 版本过低（当前 $BASH_VERSION，需要 >= 4.0；macOS 自带的 3.2 不够）。" >&2
+  echo "  修复：brew install bash，然后用 'bash dsh-start.sh' 运行。" >&2
+  exit 1
+fi
+if grep -q $'\r' "${BASH_SOURCE[0]}" 2>/dev/null; then
+  echo "FATAL: 脚本文件含 Windows 换行符（CRLF），bash 会把回车当成命令内容，报各种诡异错误。" >&2
+  echo "  修复：dos2unix dsh-start.sh 后重试，或用 git 重新检出（不要经过记事本/聊天工具中转）。" >&2
+  exit 1
+fi
+export LC_ALL=C   # 稳定 cut/du/grep 输出解析；中文 locale 不受影响
 set -euo pipefail
-cd "$(dirname "$0")"
+# 调用者在任何目录下都可以运行：脚本自动 cd 到自身所在目录（仓库根）
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR"
 
 ROOTFS="target/axbuild/rootfs/rootfs-dsh-live.img"
 BIN="target/x86_64-unknown-none/release/starryos.bin"
@@ -42,32 +74,174 @@ KOFFI_BASELINE="apps/starry/deepseek-tui/verify/koffi-baseline"
 
 DO_BUILD=1
 CHECK_ONLY=0
+REQUIRE_KVM=0
+INSTRUMENT=0
 CPU_FLAGS="qemu64"
+usage() {
+  cat >&2 <<'UDEOF'
+用法: bash dsh-start.sh [选项]
+  （无参数）     构建内核 + 同步 ESP + 启动 QEMU + 启动 DSH + 打印 token URL
+  --no-build     跳过 cargo 构建（仍用现有 starryos.bin 同步 ESP）
+  --sse4         旧 CPU 特性位（+ssse3,+sse4.1,+sse4.2,+popcnt）
+  --check        只做预检 + 生成 helper + koffi 守卫，不启动虚拟机
+  --require-kvm  没有 KVM 直接失败（默认回退 TCG 并告警）
+  --instrument   node 启动采样器 + 启动后微基准
+  --help         显示本帮助
+前置条件、FAQ 与排障见 QUICKSTART.md。
+Windows 请用 dsh-start.ps1（自动转发 WSL/Git Bash），不要直接运行 .sh。
+UDEOF
+}
 for arg in "$@"; do
   case "$arg" in
     --no-build) DO_BUILD=0 ;;
     --sse4) CPU_FLAGS="qemu64,+ssse3,+sse4.1,+sse4.2,+popcnt" ;;
     --check) CHECK_ONLY=1 ;;
-    *) echo "unknown option: $arg" >&2; exit 2 ;;
+    --require-kvm) REQUIRE_KVM=1 ;;
+    --instrument) INSTRUMENT=1 ;;
+    --help|-h) usage; exit 0 ;;
+    *) echo "未知选项：$arg" >&2; usage; exit 2 ;;
   esac
 done
 
 die() { echo "FATAL: $*" >&2; exit 1; }
-need() { command -v "$1" >/dev/null 2>&1 || die "missing tool: $1 ($2)"; }
+# need <命令> <用途> <Ubuntu/Debian 安装命令>
+need() { command -v "$1" >/dev/null 2>&1 || die "缺少依赖命令：$1（用途：$2）。修复：$3"; }
+
+# 端口占用检测：直接尝试 bind 127.0.0.1:<port>（不依赖 ss/netstat/lsof，本机也没装）
+port_busy() {
+  python3 - "$1" <<'PYEOF'
+import socket, sys
+p = int(sys.argv[1])
+s = socket.socket()
+try:
+    s.bind(("127.0.0.1", p))
+    sys.exit(0)
+except OSError:
+    sys.exit(1)
+finally:
+    s.close()
+PYEOF
+}
+
+# 只接管“本脚本自己记录”的旧实例（pidfile + /proc/<pid>/cmdline 双重校验）。
+# 绝不 pkill 全系统的 qemu/serial_bridge：共享主机上其它任务的虚拟机不可误杀。
+takeover_old_instance() {
+  local pid cmd
+  pid=$(cat /tmp/qemu-dsh.pid 2>/dev/null || true)
+  if [ -n "$pid" ] && [ -d "/proc/$pid" ]; then
+    cmd=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)
+    case "$cmd" in
+      *qemu-system*)
+        echo "  接管旧的 dsh-start QEMU 实例 (PID=$pid)..."
+        kill -9 "$pid" 2>/dev/null || true
+        sleep 2
+        ;;
+    esac
+  fi
+  pid=$(cat /tmp/bridge-dsh.pid 2>/dev/null || true)
+  if [ -n "$pid" ] && [ -d "/proc/$pid" ]; then
+    cmd=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)
+    case "$cmd" in
+      *serial_bridge*) kill -9 "$pid" 2>/dev/null || true; sleep 1 ;;
+    esac
+  fi
+  rm -f /tmp/qemu-dsh.pid /tmp/bridge-dsh.pid
+}
 
 # ---------------------------------------------------------------- preflight
-echo "[0/6] Preflight..."
-need qemu-system-x86_64 "boot the guest"
-need python3 "serial bridge"
-need md5sum "kernel/koffi verification"
-need debugfs "koffi guard (package e2fsprogs)"
-[ -f "$OVMF" ] || die "OVMF firmware missing: $OVMF (expected from /tmp/ostool)"
-[ -f "$ROOTFS" ] || die "rootfs image missing: $ROOTFS"
-[ -f "$VARS" ] || die "OVMF vars missing: $VARS"
-if [ "$DO_BUILD" = 0 ] && [ ! -f "$BIN" ]; then
-  die "$BIN missing (and --no-build given); run a build first"
+echo "[0/6] 预检..."
+need qemu-system-x86_64 "启动 QEMU 虚拟机" "apt-get install -y qemu-system-x86"
+need python3 "串口桥接/端口检测/镜像校验" "apt-get install -y python3"
+need curl "DSH token 有效性验证" "apt-get install -y curl"
+need md5sum "内核/koffi 校验" "apt-get install -y coreutils"
+need debugfs "koffi 镜像守卫" "apt-get install -y e2fsprogs"
+need mkfifo "串口 FIFO 创建" "apt-get install -y coreutils"
+need setsid "QEMU 后台运行（脱离终端）" "apt-get install -y util-linux"
+need pgrep "进程查找" "apt-get install -y procps"
+need pkill "旧实例清理" "apt-get install -y procps"
+if [ "$INSTRUMENT" = 1 ]; then
+  need gcc "--instrument 微基准编译" "apt-get install -y build-essential"
+  need base64 "--instrument 工件导出" "apt-get install -y coreutils"
 fi
-echo "  tools ok, rootfs $(du -h "$ROOTFS" | cut -f1)"
+echo "  依赖命令齐备；$(qemu-system-x86_64 --version | head -1)"
+
+# 磁盘空间：/tmp 放 helper 与 debugfs 临时文件，仓库分区放 ESP/镜像
+for _d in /tmp "$SCRIPT_DIR"; do
+  _avail_kb=$(df -Pk "$_d" 2>/dev/null | awk 'NR==2{print $4}')
+  if [ -n "$_avail_kb" ] && [ "$_avail_kb" -lt 1048576 ]; then
+    die "磁盘空间不足：$_d 可用 ${_avail_kb}KB（需要 >= 1GB）。清理后重试。"
+  fi
+done
+[ -w /tmp ] || die "/tmp 不可写，无法生成 helper 脚本/串口 FIFO。请检查挂载与权限。"
+
+# rootfs 镜像（由外部 mke2fs -d tree 组装，不在 cargo 管线内）
+[ -f "$ROOTFS" ] || die "rootfs 镜像不存在：$ROOTFS。修复：先在仓库根跑一次完整构建（bash dsh-start.sh，不带 --no-build），或按 QUICKSTART.md 重新组装镜像。"
+[ -r "$ROOTFS" ] || die "rootfs 镜像不可读：$ROOTFS。修复：检查文件权限/属主后重试。"
+
+# OVMF 固件：历史位置在 /tmp/ostool（重启清空 /tmp 会丢），缺失时从发行版路径自愈
+if [ ! -f "$OVMF" ]; then
+  for _cand in /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd /usr/share/ovmf/OVMF.fd /usr/share/qemu/ovmf-x86_64-code.bin; do
+    if [ -f "$_cand" ]; then
+      mkdir -p "$(dirname "$OVMF")"
+      cp "$_cand" "$OVMF"
+      echo "  OVMF 固件缺失，已从 $_cand 自愈到 $OVMF"
+      break
+    fi
+  done
+fi
+[ -f "$OVMF" ] || die "OVMF 固件不存在：$OVMF。修复：apt-get install -y ovmf 后重跑（脚本会自动自愈），或手动把 OVMF code 固件拷到该路径。注意 /tmp 重启会被清空。"
+
+# OVMF 变量盘（NVRAM）：缺失时从 /tmp/ostool 备份自愈
+if [ ! -f "$VARS" ]; then
+  if [ -f /tmp/ostool/ovmf/x64/vars.fd ]; then
+    mkdir -p "$(dirname "$VARS")"
+    cp /tmp/ostool/ovmf/x64/vars.fd "$VARS"
+    echo "  OVMF vars 盘缺失，已从 /tmp/ostool/ovmf/x64/vars.fd 自愈到 $VARS"
+  else
+    die "OVMF vars 盘不存在：$VARS，且 /tmp/ostool/ovmf/x64/vars.fd 备份也不在。修复：重跑一次完整构建，或把 OVMF 发行包里的 OVMF_VARS*.fd 拷贝为该文件。"
+  fi
+fi
+
+# ESP 目录（fat:rw 挂给 UEFI 启动）
+[ -d "$ESP" ] || die "ESP 目录不存在：$ESP。修复：先跑一次完整构建生成。"
+[ -w "$ESP" ] || die "ESP 目录不可写：$ESP。修复：检查权限/属主（chmod/chown）后重试。"
+if [ "$DO_BUILD" = 0 ] && [ ! -f "$BIN" ]; then
+  die "内核镜像不存在：$BIN（且给了 --no-build）。修复：去掉 --no-build 跑一次完整构建。"
+fi
+
+# 端口预检：3080=DSH web(hostfwd)、4444=QEMU 串口 TCP
+for _p in 3080 4444; do
+  if ! port_busy "$_p"; then
+    if [ "$CHECK_ONLY" = 1 ]; then
+      echo "  注意：端口 $_p 当前被占用（--check 不启动虚拟机，仅提示；真正启动时会先自动接管本脚本的旧实例）。" >&2
+      pgrep -af qemu-system >&2 || true
+    else
+      die "端口 $_p 已被占用。若是旧的 dsh-start 实例（见 /tmp/qemu-dsh.pid），重跑本脚本会自动接管；否则先停掉占用进程（参考：pgrep -af qemu-system）。"
+    fi
+  fi
+done
+echo "  预检通过，rootfs $(du -h "$ROOTFS" | cut -f1)"
+
+# --------------------------------------------------------------- KVM detect
+# /dev/kvm may exist yet be unopenable (container device cgroup -> EPERM), so
+# detection is an actual open() test, not a mere existence test. QEMU must NOT
+# silently fall back to tcg behind our back: we pick the accel explicitly.
+ACCEL="tcg"
+if [ -e /dev/kvm ] && (exec 3<>/dev/kvm) 2>/dev/null; then
+  ACCEL="kvm"
+fi
+if [ "$ACCEL" = "kvm" ]; then
+  echo "  KVM: /dev/kvm openable -> accel=kvm"
+else
+  echo "  KVM: /dev/kvm NOT openable (device cgroup denies it in this container)." >&2
+  echo "       To enable real KVM, start the container with the device:" >&2
+  echo "         .devcontainer/devcontainer.json -> \"runArgs\": [\"--device=/dev/kvm\"]" >&2
+  echo "       (or: docker run --device /dev/kvm ... / --privileged), then rebuild." >&2
+  if [ "$REQUIRE_KVM" = 1 ]; then
+    die "--require-kvm 已指定，但 /dev/kvm 在本环境不可用。修复：给容器加 --device=/dev/kvm（.devcontainer/devcontainer.json 的 runArgs）后重建容器，或去掉 --require-kvm 走 TCG。"
+  fi
+  echo "  WARNING: falling back to TCG -- boot and DSH startup will be SLOW." >&2
+fi
 
 # ------------------------------------------------- helper scripts (embedded)
 generate_helpers() {
@@ -285,12 +459,12 @@ ensure_koffi() {
       continue
     fi
     echo "  koffi STALE ($got != $want): $img_path -- repairing in-image copy via debugfs" >&2
-    [ -f "$local_src" ] || die "baseline file missing: $local_src (needed to repair in-image copy $img_path)"
+    [ -f "$local_src" ] || die "koffi 基线文件缺失：$local_src（修复镜像内 $img_path 需要它）。修复：检查 apps/starry/deepseek-tui/verify/koffi-baseline/ 是否完整。"
     debugfs -w -R "rm $img_path" "$ROOTFS" >/dev/null 2>&1 || true
     debugfs -w -R "write $local_src $img_path" "$ROOTFS" >/dev/null 2>&1 \
-      || die "debugfs write failed for in-image path $img_path (image dirty/locked?)"
+      || die "debugfs 写入镜像内路径 $img_path 失败（镜像被占用/损坏？）。修复：对 $ROOTFS 先跑 e2fsck -fy 再重试。"
     got=$(image_file_md5 "$img_path")
-    [ "$got" = "$want" ] || die "in-image koffi repair verification failed for $img_path (got $got, want $want) -- the target is the rootfs IMAGE copy in $ROOTFS, not a host path; if the image is dirty, run e2fsck -fy on it and re-run"
+    [ "$got" = "$want" ] || die "镜像内 koffi 修复校验失败：$img_path（got=$got want=$want）。注意目标是 rootfs 镜像内副本（$ROOTFS），不是宿主机路径。修复：对 $ROOTFS 跑 e2fsck -fy 后重试。"
     echo "  koffi repaired+verified: $img_path"
     repaired=$((repaired + 1))
   done
@@ -301,7 +475,8 @@ generate_helpers
 ensure_koffi
 
 if [ "$CHECK_ONLY" = 1 ]; then
-  echo "=== --check: preflight + helpers + koffi guard all OK (no boot) ==="
+  echo "=== --check 通过：预检 + helper 生成 + koffi 守卫全部 OK（未启动虚拟机）==="
+  echo "  下一步：bash dsh-start.sh --no-build 启动（或不带 --no-build 完整构建后启动）。"
   exit 0
 fi
 
@@ -314,7 +489,7 @@ if [ "$DO_BUILD" = 1 ]; then
 else
   echo "  (skipped: --no-build)"
 fi
-[ -f "$BIN" ] || die "$BIN missing"
+[ -f "$BIN" ] || die "内核镜像不存在：$BIN。修复：先跑一次完整构建（不带 --no-build）。"
 
 echo "[2/6] Sync ESP (build does NOT do this)..."
 cp "$BIN" "$ESP/EFI/BOOT/BOOTX64.EFI"
@@ -322,84 +497,147 @@ echo "  bin  md5: $(md5sum "$BIN" | cut -d' ' -f1)"
 echo "  efi  md5: $(md5sum "$ESP/EFI/BOOT/BOOTX64.EFI" | cut -d' ' -f1)"
 echo "  rootfs: $ROOTFS ($(du -h "$ROOTFS" | cut -f1))"
 
-echo "[3/6] Start QEMU (cpu=$CPU_FLAGS)..."
-pkill -9 -f "qemu-system" 2>/dev/null || true
-pkill -9 -f "serial_bridge" 2>/dev/null || true
+echo "[3/6] 启动 QEMU (cpu=$CPU_FLAGS, accel=$ACCEL)..."
+# 只清理本脚本自己记录的旧实例（takeover_old_instance），不 pkill 全系统 qemu
+takeover_old_instance
 sleep 2
+# 串口双向通道：/tmp/serial_in（host→guest 命令）、/tmp/serial_out.log（guest 输出）
 rm -f /tmp/serial_out.log /tmp/serial_in
 mkfifo /tmp/serial_in 2>/dev/null || true
+# 启动前再确认端口没被别的进程抢走
+for _p in 3080 4444; do
+  port_busy "$_p" || die "端口 $_p 在启动前又被占用，请停掉占用进程后重试（参考：pgrep -af qemu-system）。"
+done
 
 setsid nohup qemu-system-x86_64 \
-  -machine q35,accel=kvm:tcg -nographic \
+  -machine q35,accel="$ACCEL" -nographic \
   -cpu "$CPU_FLAGS" \
   -m 2G -smp 6 \
   -serial tcp:127.0.0.1:4444,server=on,wait=off \
   -device nvme,drive=disk0,serial=tgoskits,max_ioqpairs=64,msix_qsize=65 \
   -drive id=disk0,if=none,format=raw,file="$ROOTFS" \
   -device virtio-net-pci,netdev=net0 \
-  -netdev user,id=net0,hostfwd=tcp::3080-10.0.2.15:3080 \
+  -netdev user,id=net0,hostfwd=tcp:127.0.0.1:3080-10.0.2.15:3080 \
   -drive if=pflash,format=raw,unit=0,readonly=on,file="$OVMF" \
   -drive if=pflash,format=raw,unit=1,file="$VARS" \
   -drive format=raw,file=fat:rw:"$ESP" \
   > /tmp/qemu-dsh.log 2>&1 < /dev/null &
 QEMU_PID=$!
+echo "$QEMU_PID" > /tmp/qemu-dsh.pid
 echo "  QEMU PID=$QEMU_PID"
 sleep 4
 setsid nohup python3 "$HELPER_DIR/serial_bridge.py" > /tmp/bridge.log 2>&1 < /dev/null &
+BRIDGE_PID=$!
+echo "$BRIDGE_PID" > /tmp/bridge-dsh.pid
 echo "  serial bridge started (FIFO single-writer: this script)"
 
-# serial helper: write one command into the guest shell
-guest() { echo "$1" > /tmp/serial_in; sleep 2; }
+# serial helper: 写一条命令进 guest shell。
+# 陷阱：FIFO (/tmp/serial_in) 没有读端时写入会永久阻塞（症状：脚本卡住不动、无任何报错）。
+# 因此先确认串口桥接进程活着，再带超时地写。
+ensure_bridge() {
+  if ! pgrep -f "serial_bridge.py" >/dev/null 2>&1; then
+    die "串口桥接进程（serial_bridge.py）已退出，无法与 guest 通信。排查 /tmp/bridge.log；重跑本脚本可恢复。"
+  fi
+}
+guest() {
+  ensure_bridge
+  ( printf '%s\n' "$1" > /tmp/serial_in ) &
+  local wpid=$!
+  local t
+  for t in 1 2 3 4 5 6 7 8 9 10; do
+    kill -0 "$wpid" 2>/dev/null || break
+    sleep 1
+  done
+  if kill -0 "$wpid" 2>/dev/null; then
+    kill -9 "$wpid" 2>/dev/null || true
+    die "写 /tmp/serial_in 超时（FIFO 无读端）。排查 /tmp/bridge.log 与 /tmp/serial_out.log。"
+  fi
+  wait "$wpid" 2>/dev/null || true
+  sleep 2
+}
 
-# probe marker trick: the echoed command line contains $(printf 'x') literally,
-# only the real output line prints the expanded marker, so grep matches output only.
-BOOT_MARK="PROBE_RESULT_xOK"
+# Probe marker trick (SHREDDING-PROOF): the guest kernel printk can interleave
+# with tty echo at CHARACTER level (e.g. "entry" arrives split as "en"/"try"),
+# which shreds any one-shot marker so host-side `grep` never matches -- this is
+# exactly why the old ready/token polls timed out and the script exited 1.
+# Fix: the guest PRINTS THE MARKER REPEATEDLY from a background loop until a
+# stop-file exists, and the marker embeds $(printf O) so the echoed INPUT never
+# contains the expanded form. A contiguous regex match in the host log can then
+# only come from a clean output line that slipped through a printk gap.
+RB_ARM='[ -f /tmp/rb.started ] || { : > /tmp/rb.started; while [ ! -f /tmp/rb.stop ]; do echo "RB<<$(printf O)K>>RB"; sleep 2; done & }'
+TOK_ARM='[ -f /tmp/tok.started ] || { : > /tmp/tok.started; while [ ! -f /tmp/tok.stop ]; do T=$(grep -ao "token=[A-Za-z0-9_-]*" /tmp/dsh.log | tail -1 | cut -d= -f2); [ -n "$T" ] && echo "TT<<${T}>>TT"; sleep 3; done & }'
+BOOT_MARK="RB<<OK>>RB"
 
-echo "[4/6] Wait for guest shell..."
+# timeouts: KVM boots are fast; the TCG fallback needs much longer
+if [ "$ACCEL" = "kvm" ]; then BOOT_TRIES=40; TOK_TRIES=60; else BOOT_TRIES=120; TOK_TRIES=100; fi
+
+echo "[4/6] Wait for guest shell (repeat-marker poll)..."
 READY=0
-for i in $(seq 1 30); do
-  guest "echo PROBE_RESULT_\$(printf 'x')OK"
-  sleep 5
+for i in $(seq 1 "$BOOT_TRIES"); do
+  guest "$RB_ARM"
   if grep -aq "$BOOT_MARK" /tmp/serial_out.log 2>/dev/null; then READY=1; break; fi
+  sleep 5
 done
 if [ "$READY" != 1 ]; then
-  echo "  WARNING: guest shell not ready after 150s; last serial lines:" >&2
+  echo "  错误：guest shell 等待超时（${BOOT_TRIES} 次探测未见 ready 标记）。排查：" >&2
+  echo "    1) /tmp/qemu-dsh.log —— QEMU 本身是否报错（端口被占/固件缺失/镜像损坏）" >&2
+  echo "    2) /tmp/serial_out.log —— guest 是否卡在 UEFI/内核启动早期" >&2
+  echo "    3) 无 KVM 时 TCG 很慢：直接重跑一次（--no-build）再等" >&2
   tail -20 /tmp/serial_out.log 2>/dev/null >&2 || true
-  echo "  also check /tmp/qemu-dsh.log" >&2
   exit 1
 fi
 echo "  guest shell ready."
 
-echo "[4.5/6] Upload instrumentation scripts into guest..."
 upload_file() {
   local dst="$1" src="$2"
+  ensure_bridge
   { printf "cat > %s <<'ZZEOF'\n" "$dst"; cat "$src"; printf 'ZZEOF\n'; } > /tmp/serial_in
   sleep 2
 }
-upload_file /tmp/poll.sh "$HELPER_DIR/poll.sh"
-upload_file /tmp/vmpoll.sh "$HELPER_DIR/vmpoll.sh"
-upload_file /tmp/mmbench.c "$HELPER_DIR/mmbench.c"
-guest 'ls -la /tmp/poll.sh /tmp/vmpoll.sh /tmp/mmbench.c | wc -l'
+if [ "$INSTRUMENT" = 1 ]; then
+  echo "[4.5/6] Upload instrumentation scripts into guest..."
+  upload_file /tmp/poll.sh "$HELPER_DIR/poll.sh"
+  upload_file /tmp/vmpoll.sh "$HELPER_DIR/vmpoll.sh"
+  upload_file /tmp/mmbench.c "$HELPER_DIR/mmbench.c"
+  guest 'ls -la /tmp/poll.sh /tmp/vmpoll.sh /tmp/mmbench.c | wc -l'
+else
+  echo "[4.5/6] Instrumentation skipped (pass --instrument for samplers+microbench)."
+fi
 
-echo "[5/6] Start DSH in guest (single instance; poll for token, up to 12 min)..."
-guest 'pkill -9 -f "bin.js web" 2>/dev/null; export DSH_HOME=/root/.dsh; rm -f "$DSH_HOME/.credentials.yaml.lock"; sleep 1; mkdir -p /root/prof; : > /tmp/dsh.log; : > /tmp/dsh_ts.log; : > /tmp/procstat.log; : > /tmp/vmstat.log; echo PREP_DONE'
-guest '( tail -f /tmp/dsh.log | while IFS= read -r l; do echo "$(cut -d" " -f1 /proc/uptime) $l"; done >> /tmp/dsh_ts.log & ); ( sh /tmp/vmpoll.sh /tmp/vmstat.log & ); echo PRELAUNCH_TS_$(cut -d" " -f1 /proc/uptime)'
-guest 'U=$(cut -d" " -f1 /proc/uptime); echo $U > /tmp/t_start; ( NODE_OPTIONS="--cpu-prof --cpu-prof-dir=/root/prof" node /opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js web --no-open --host 10.0.2.15 --port 3080 > /tmp/dsh.log 2>&1; cut -d" " -f1 /proc/uptime > /tmp/t_end ) & echo DSH_LAUNCHED'
-guest 'NPID=""; for i in $(seq 1 40); do NPID=$(pgrep -f "bin.js web" | head -1); [ -n "$NPID" ] && break; sleep 0.5; done; echo NODEPID_$NPID; ( sh /tmp/poll.sh $NPID /tmp/procstat.log & ); echo POLLERS_STARTED'
+echo "[5/6] Start DSH in guest (single instance; repeat-marker token poll)..."
+guest 'pkill -9 -f "bin.js web" 2>/dev/null; export DSH_HOME=/root/.dsh; rm -f "$DSH_HOME/.credentials.yaml.lock"; sleep 1; : > /tmp/dsh.log; : > /tmp/dsh_ts.log; : > /tmp/procstat.log; : > /tmp/vmstat.log; echo PREP_DONE'
+if [ "$INSTRUMENT" = 1 ]; then
+  guest '( tail -f /tmp/dsh.log | while IFS= read -r l; do echo "$(cut -d" " -f1 /proc/uptime) $l"; done >> /tmp/dsh_ts.log & ); ( sh /tmp/vmpoll.sh /tmp/vmstat.log & ); echo PRELAUNCH_TS_$(cut -d" " -f1 /proc/uptime)'
+  guest 'U=$(cut -d" " -f1 /proc/uptime); echo $U > /tmp/t_start; ( NODE_OPTIONS="--cpu-prof --cpu-prof-dir=/root/prof" node /opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js web --no-open --host 10.0.2.15 --port 3080 > /tmp/dsh.log 2>&1; cut -d" " -f1 /proc/uptime > /tmp/t_end ) & echo DSH_LAUNCHED'
+  guest 'NPID=""; for i in $(seq 1 40); do NPID=$(pgrep -f "bin.js web" | head -1); [ -n "$NPID" ] && break; sleep 0.5; done; echo NODEPID_$NPID; ( sh /tmp/poll.sh $NPID /tmp/procstat.log & ); echo POLLERS_STARTED'
+else
+  guest '( node /opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js web --no-open --host 10.0.2.15 --port 3080 > /tmp/dsh.log 2>&1 ) & echo DSH_LAUNCHED'
+fi
 
+# Token poll: the guest repeats "TT<<TOKEN>>TT" every few seconds; the host only
+# accepts a CONTIGUOUS match (shredded lines break the char-class run), and the
+# candidate is then validated with a real HTTP request before being trusted.
+guest "$TOK_ARM"
 TOKEN=""
-for i in $(seq 1 72); do
-  sleep 10
-  guest 'grep -ao "token=[A-Za-z0-9_-]*" /tmp/dsh.log | tail -1'
-  TOKEN=$(grep -ao "token=[A-Za-z0-9_-]*" /tmp/serial_out.log 2>/dev/null | tail -1 | cut -d= -f2) || true
-  if [ -n "$TOKEN" ]; then break; fi
+for i in $(seq 1 "$TOK_TRIES"); do
+  RAW=$(grep -aoE "TT<<[A-Za-z0-9_-]{20,}>>TT" /tmp/serial_out.log 2>/dev/null | tail -1) || true
+  if [ -n "$RAW" ]; then
+    CAND="${RAW#TT<<}"; CAND="${CAND%>>TT}"
+    HTTP=$(curl --max-time 8 -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:3080/?token=$CAND" 2>/dev/null || echo FAIL)
+    if [ "$HTTP" = "303" ] || [ "$HTTP" = "200" ]; then
+      TOKEN="$CAND"
+      break
+    fi
+  fi
+  if [ $((i % 6)) = 0 ]; then guest "$TOK_ARM"; fi   # re-arm if the loop got lost
+  sleep 8
 done
-
+guest ': > /tmp/rb.stop; : > /tmp/tok.stop'
 guest 'cut -d" " -f1 /proc/uptime > /tmp/t_ready; echo READY_STAMPED'
 
 if [ -z "$TOKEN" ]; then
-  echo "  WARNING: no token within 12 min. DSH may still be starting (current kernels are slow at startup)" >&2
-  echo "  last guest log lines:" >&2
+  echo "  错误：超时未拿到有效 token。DSH 可能仍在启动（TCG 下 node 启动很慢），可直接重跑一次。" >&2
+  echo "  guest 日志末尾：" >&2
   guest 'tail -20 /tmp/dsh.log'
   sleep 3
   tail -30 /tmp/serial_out.log 2>/dev/null >&2 || true
@@ -408,21 +646,28 @@ fi
 
 echo ""
 echo "=== DSH is up ==="
+echo "DSH ready: http://127.0.0.1:3080/?token=$TOKEN"
 echo "  guest:   http://10.0.2.15:3080/?token=$TOKEN"
-echo "  browser: http://127.0.0.1:3080/?token=$TOKEN   (via hostfwd)"
+echo "  本机浏览器访问：VS Code PORTS 面板转发远程 3080 后打开上面的 ready URL（备选：ssh -N -L 3080:127.0.0.1:3080 隧道）。"
 echo ""
 HTTP=$(curl --max-time 8 -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:3080/?token=$TOKEN" || echo FAIL)
 echo "  smoke check: GET /?token=... -> $HTTP (expect 303)"
 
-echo "[6/6] Post-start microbench + artifact dump..."
-guest 'cd /tmp && gcc -O2 -o /tmp/mmbench /tmp/mmbench.c && { echo MMBENCH_START; /tmp/mmbench; echo MMBENCH_EXIT_$?; } > /tmp/mmbench.log 2>&1; echo MMBENCH_DISPATCHED'
-for i in $(seq 1 90); do
-  if grep -aq "MMBENCH_EXIT" /tmp/serial_out.log 2>/dev/null; then break; fi
-  sleep 2
-done
-for f in procstat.log vmstat.log dsh_ts.log mmbench.log t_start t_end t_ready; do
-  guest "echo FILEMARK_$f; base64 /tmp/$f; echo ENDMARK_$f"
-  sleep 2
-done
-echo "  artifacts embedded in /tmp/serial_out.log between FILEMARK_*/ENDMARK_*"
-echo "  cpu profiles in guest /root/prof/*.cpuprofile"
+if [ "$INSTRUMENT" = 1 ]; then
+  echo "[6/6] Post-start microbench + artifact dump..."
+  guest 'cd /tmp && gcc -O2 -o /tmp/mmbench /tmp/mmbench.c && { echo MMBENCH_START; /tmp/mmbench; echo MMBENCH_EXIT_$?; } > /tmp/mmbench.log 2>&1; echo MMBENCH_DISPATCHED'
+  for i in $(seq 1 90); do
+    if grep -aq "MMBENCH_EXIT" /tmp/serial_out.log 2>/dev/null; then break; fi
+    sleep 2
+  done
+  for f in procstat.log vmstat.log dsh_ts.log mmbench.log t_start t_end t_ready; do
+    guest "echo FILEMARK_$f; base64 /tmp/$f; echo ENDMARK_$f"
+    sleep 2
+  done
+  echo "  artifacts embedded in /tmp/serial_out.log between FILEMARK_*/ENDMARK_*"
+  echo "  cpu profiles in guest /root/prof/*.cpuprofile"
+else
+  echo "[6/6] Instrumentation artifacts skipped (use --instrument to collect)."
+fi
+echo "done."
+echo "（FAQ 与排障见 QUICKSTART.md）"
