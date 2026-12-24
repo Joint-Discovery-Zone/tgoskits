@@ -43,6 +43,20 @@ pub enum ErrorContext {
         vec_len: usize,
         head: RawHead,
     },
+    /// A fixed-offset disk-format write hit an output buffer shorter than the
+    /// field requires. `site` names the field or serialization region.
+    BadSlice {
+        site: &'static str,
+        need: usize,
+        got: usize,
+    },
+    /// A computed byte range fell outside the available buffer.
+    BadRange {
+        site: &'static str,
+        start: usize,
+        end: usize,
+        len: usize,
+    },
 }
 
 /// Leading bytes of a cached raw inode, kept hex-formatted for corruption
@@ -113,6 +127,18 @@ impl fmt::Display for ErrorContext {
                 f,
                 "inode_cache_guard counter={counter} inode_size={inode_size} \
                  vec(ptr={vec_ptr:#x}, cap={vec_cap}, len={vec_len}) head={head:?}"
+            ),
+            ErrorContext::BadSlice { site, need, got } => {
+                write!(f, "bad_slice site={site} need={need} got={got}")
+            }
+            ErrorContext::BadRange {
+                site,
+                start,
+                end,
+                len,
+            } => write!(
+                f,
+                "bad_range site={site} range={start}..{end} len={len}"
             ),
         }
     }
