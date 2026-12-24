@@ -79,6 +79,7 @@ impl NsProxy {
 
 impl Drop for NsProxy {
     fn drop(&mut self) {
+        crate::dr_watch::arm_slot(self as *const Self as usize + 0x20);
         self.probe_slots("NSDROPX", self as *const Self as usize, 0);
     }
 }

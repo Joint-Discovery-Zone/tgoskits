@@ -47,6 +47,7 @@ mod stop_machine;
 mod sync;
 mod syscall;
 mod task;
+mod dr_watch;
 mod time;
 mod tracepoint;
 mod trap;

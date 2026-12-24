@@ -185,6 +185,7 @@ fn alloc_dump(allocation: &FrameAllocation) -> [usize; 6] {
 
 impl Drop for FrameAllocation {
     fn drop(&mut self) {
+        crate::dr_watch::arm_retire(self as *const _ as usize);
         if self._anchor.is_some() {
             let pair = anchor_slot_words(self);
             if anchor_word_ok(pair[0]) && anchor_word_ok(pair[1]) {

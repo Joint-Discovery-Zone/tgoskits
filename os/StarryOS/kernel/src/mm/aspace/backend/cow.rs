@@ -1218,6 +1218,13 @@ impl CowBackend {
         vma_flags: MappingFlags,
         allow_exclusive_update: bool,
     ) -> StarryResult<PreparedPteOwner> {
+        {
+            static COWWP_HITS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+            let h = COWWP_HITS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            if h < 32 {
+                warn!("[COWWP] prepare-cow-fault-inner vaddr={:#x} paddr={:#x} hits={}", vaddr, paddr, h + 1);
+            }
+        }
         let page = self
             .page_object_for_frame(paddr)
             .ok_or(StarryError::BadAddress)?;
