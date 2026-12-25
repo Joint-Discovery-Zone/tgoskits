@@ -92,6 +92,8 @@ panic 前最后用户态信号：`[PDDROP] procdata=0xffff800076f2f0`（串口�
 
 ## 2. 假说排序
 
+> **翻转钉注**：m00277 曾升 H-独立 70%（inode_cache_size 缺下界与 len==1 字面吻合）；e2fsck CLEAN 证盘面合法、panic 在读-atime 非 create，畸形输入不可达，len-1 唯一来源为内存副本毒写，故回归 H-下游 85%。
+
 ### H-下游（内存野写 → 缓存 Vec 腐化 → 序列化 panic）≈ 85%
 
 依据（静态证据链，逐条）：
