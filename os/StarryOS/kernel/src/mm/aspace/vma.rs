@@ -268,11 +268,19 @@ pub struct MappingGroup {
 
 impl MappingGroup {
     pub fn new(id: MappingId, source: MappingSource, page_policy: PageSizePolicy) -> Arc<Self> {
-        Arc::new(Self {
+        let g = Arc::new(Self {
             id,
             source: Arc::new(source),
             page_policy,
-        })
+        });
+        crate::dr_watch::arm_new("mgrp", Arc::as_ptr(&g) as usize);
+        g
+    }
+}
+
+impl Drop for MappingGroup {
+    fn drop(&mut self) {
+        crate::dr_watch::disarm(self as *const _ as usize);
     }
 }
 

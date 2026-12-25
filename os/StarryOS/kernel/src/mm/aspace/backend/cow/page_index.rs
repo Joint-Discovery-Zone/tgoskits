@@ -71,6 +71,7 @@ impl CowPageIndexReservation {
                 })
                 .map_err(|_| StarryError::NoMemory)?;
                 nshist_log(core::ptr::from_ref(&*n) as usize as u64, false); // [PROBE7] alloc
+                crate::dr_watch::arm_new("cowpage", core::ptr::from_ref(&*n) as usize);
                 Some(n)
             }
             _ => return Err(StarryError::BadState),
@@ -122,6 +123,7 @@ impl CowPageIndexReservation {
 
 impl Drop for Node {
     fn drop(&mut self) {
+        crate::dr_watch::disarm(self as *const _ as usize);
         nshist_log(self as *const _ as usize as u64, true); // [PROBE7] free
         // [PROBE8][SHADOW] P-SHADOW retirement-window check (fix3 建议3): the
         // unlink -> drain-drop graveyard window is where the NSPROXY x13 family

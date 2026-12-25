@@ -150,9 +150,11 @@ fn cowanchor_log(kind: &str, dom: &str, alloc: usize, pair: [usize; 2]) -> bool 
                     "[COWANCHOR] BAD slot={:#x} data={:#x} vt={:#x} epoch={epoch} site=detach dom={dom} alloc={alloc:#x}",
                     alloc + ANCHOR_SLOT_OFF, pair[0], pair[1]
                 );
+                warn!("[COWANCHOR] BADARM epoch={epoch} alloc={alloc:#x}");
                 for _ in 0..10000 {
                     core::hint::spin_loop();
                 }
+                warn!("[COWANCHOR] BADPOST epoch={epoch} alloc={alloc:#x}");
                 warn!(
                     "[COWANCHOR] BADCOPY slot={:#x} data={:#x} vt={:#x} epoch={epoch} site=detach dom={dom} alloc={alloc:#x}",
                     alloc + ANCHOR_SLOT_OFF, pair[0], pair[1]
@@ -185,7 +187,7 @@ fn alloc_dump(allocation: &FrameAllocation) -> [usize; 6] {
 
 impl Drop for FrameAllocation {
     fn drop(&mut self) {
-        crate::dr_watch::arm_retire(self as *const _ as usize);
+        crate::dr_watch::disarm(self as *const _ as usize);
         if self._anchor.is_some() {
             let pair = anchor_slot_words(self);
             if anchor_word_ok(pair[0]) && anchor_word_ok(pair[1]) {
@@ -307,6 +309,7 @@ impl FrameLease {
                     "[COWANCHOR] NEWDUMP alloc={alloc_addr:#x} lease={:#x} {:#x} {:#x} d={:#x} {:#x} {:#x} {:#x} {:#x} {:#x}",
                     paddr.as_usize(), bytes, alloc_addr, d[0], d[1], d[2], d[3], d[4], d[5],
                 );
+                crate::dr_watch::arm_new("frame", alloc_addr);
             }
         }
         Some(Self {

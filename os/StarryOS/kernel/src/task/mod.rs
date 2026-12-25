@@ -365,6 +365,7 @@ impl ProcessNamespaceUpdate<'_> {
     pub(crate) fn publish(self, replacement: NsProxy) {
         let replacement = Arc::new(replacement);
         replacement.probe_slots("NSNEW", Arc::as_ptr(&replacement) as usize, Arc::strong_count(&replacement));
+        crate::dr_watch::arm_new("nsp", Arc::as_ptr(&replacement) as usize);
         let previous = {
             let mut current = self.publication.lock_irqsave();
             core::mem::replace(&mut *current, replacement)
