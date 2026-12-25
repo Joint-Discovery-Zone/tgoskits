@@ -82,6 +82,10 @@ const _: () = assert!(core::mem::size_of::<Option<Arc<dyn Any + Send + Sync>>>()
 static COWANCHOR_LOGS: AtomicUsize = AtomicUsize::new(0);
 static COWANCHOR_EPOCH: AtomicU64 = AtomicU64::new(1);
 
+pub(crate) fn cowanchor_epoch() -> u64 {
+    COWANCHOR_EPOCH.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 /// Pointer-domain shape check for _anchor slot words: 8-aligned canonical
 /// kernel words (bits 63:47 all ones). Admits linear/direct-map heap words
 /// (0xffff8000_...) and image words (vtables in 0xffffffff8...); rejects

@@ -367,6 +367,13 @@ impl ProcessNamespaceUpdate<'_> {
         let replacement = Arc::new(replacement);
         replacement.probe_slots("NSNEW", Arc::as_ptr(&replacement) as usize, Arc::strong_count(&replacement));
         crate::dr_watch::arm_new("nsp", Arc::as_ptr(&replacement) as usize);
+        {
+            let p = Arc::as_ptr(&replacement) as *const usize;
+            warn!("[SRCCHECK-GEN] kind=nsp arc={:#x} epoch={} q0={:#x} q1={:#x} q2={:#x} q3={:#x} q4={:#x} q5={:#x} src=none",
+                  Arc::as_ptr(&replacement) as usize, crate::mm::aspace::objects::cowanchor_epoch(),
+                  unsafe { *p.add(0) }, unsafe { *p.add(1) }, unsafe { *p.add(2) },
+                  unsafe { *p.add(3) }, unsafe { *p.add(4) }, unsafe { *p.add(5) });
+        }
         unsafe {
             let s = Arc::as_ptr(&replacement) as *const usize;
             warn!("[SRCCHECK-NS] pre slots={:#x} {:#x} {:#x} {:#x} {:#x} {:#x}",
