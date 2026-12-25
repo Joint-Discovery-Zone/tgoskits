@@ -36,6 +36,11 @@ impl DiskFormat for Ext4ExtentHeader {
     }
 
     fn to_disk_bytes(&self, bytes: &mut [u8]) {
+        let need = Self::min_disk_bytes();
+        if bytes.len() < need {
+            crate::endian::reject_short(core::any::type_name::<Self>(), need, bytes.len(), bytes);
+            return;
+        }
         write_u16_le(self.eh_magic, &mut bytes[0..2]);
         write_u16_le(self.eh_entries, &mut bytes[2..4]);
         write_u16_le(self.eh_max, &mut bytes[4..6]);
@@ -59,6 +64,11 @@ impl DiskFormat for Ext4ExtentIdx {
     }
 
     fn to_disk_bytes(&self, bytes: &mut [u8]) {
+        let need = Self::min_disk_bytes();
+        if bytes.len() < need {
+            crate::endian::reject_short(core::any::type_name::<Self>(), need, bytes.len(), bytes);
+            return;
+        }
         write_u32_le(self.ei_block, &mut bytes[0..4]);
         write_u32_le(self.ei_leaf_lo, &mut bytes[4..8]);
         write_u16_le(self.ei_leaf_hi, &mut bytes[8..10]);
@@ -81,6 +91,11 @@ impl DiskFormat for Ext4Extent {
     }
 
     fn to_disk_bytes(&self, bytes: &mut [u8]) {
+        let need = Self::min_disk_bytes();
+        if bytes.len() < need {
+            crate::endian::reject_short(core::any::type_name::<Self>(), need, bytes.len(), bytes);
+            return;
+        }
         write_u32_le(self.ee_block, &mut bytes[0..4]);
         write_u16_le(self.ee_len, &mut bytes[4..6]);
         write_u16_le(self.ee_start_hi, &mut bytes[6..8]);
@@ -166,14 +181,10 @@ impl DiskFormat for Ext4Inode {
     }
 
     fn to_disk_bytes(&self, bytes: &mut [u8]) {
-        if bytes.len() < 160 {
-            use core::sync::atomic::{AtomicU32, Ordering};
-            static SHORT_BUF_HITS: AtomicU32 = AtomicU32::new(0);
-            let hits = SHORT_BUF_HITS.fetch_add(1, Ordering::Relaxed);
-            if hits < 8 {
-                let n = bytes.len().min(16);
-                log::warn!("[DFMT] SHORT-BUF len={} buf_ptr={:p} self_ptr={:p} head={:02x?} hits={}", bytes.len(), bytes.as_ptr(), self as *const _ as *const u8, &bytes[..n], hits + 1);
-            }
+        let need = Self::min_disk_bytes();
+        if bytes.len() < need {
+            crate::endian::reject_short(core::any::type_name::<Self>(), need, bytes.len(), bytes);
+            return;
         }
         write_u16_le(self.i_mode, &mut bytes[0..2]);
         write_u16_le(self.i_uid, &mut bytes[2..4]);
@@ -183,13 +194,6 @@ impl DiskFormat for Ext4Inode {
         write_u32_le(self.i_mtime, &mut bytes[16..20]);
         write_u32_le(self.i_dtime, &mut bytes[20..24]);
         write_u16_le(self.i_gid, &mut bytes[24..26]);
-        if bytes.len() < 128 {
-            static BAD_RANGE_HITS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-            let h = BAD_RANGE_HITS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-            if h < 8 {
-                log::warn!("[DFMT] BAD-RANGE len={} buf_ptr={:p} self_ptr={:p} hits={}", bytes.len(), bytes.as_ptr(), self as *const _ as *const u8, h + 1);
-            }
-        }
         write_u16_le(self.i_links_count, &mut bytes[26..28]);
         write_u32_le(self.i_blocks_lo, &mut bytes[28..32]);
         write_u32_le(self.i_flags, &mut bytes[32..36]);
@@ -212,13 +216,6 @@ impl DiskFormat for Ext4Inode {
 
         if bytes.len() >= 130 {
             write_u16_le(self.i_extra_isize, &mut bytes[128..130]);
-        }
-        if bytes.len() >= 128 && bytes.len() < 160 {
-            static BAD_SLICE_HITS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-            let h = BAD_SLICE_HITS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-            if h < 8 {
-                log::warn!("[DFMT] BAD-SLICE len={} buf_ptr={:p} self_ptr={:p} hits={}", bytes.len(), bytes.as_ptr(), self as *const _ as *const u8, h + 1);
-            }
         }
         let inode_size = u16::try_from(bytes.len()).unwrap_or(u16::MAX);
         if self.field_fits(inode_size, Self::FIELD_END_I_CHECKSUM_HI) {
