@@ -394,6 +394,7 @@ impl CowPageIndex {
         entry: CowPageIndexEntry,
         reservation: &mut CowPageIndexReservation,
     ) -> Result<(), (CowPageIndexInsertError, CowPageIndexEntry)> {
+        entry.srcheck("src");
         let start = entry.paddr.as_usize();
         let Some(end) = entry.end().filter(|end| start < *end) else {
             return Err((
