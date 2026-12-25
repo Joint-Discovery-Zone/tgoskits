@@ -336,6 +336,7 @@ impl Drop for ProcessData {
         let ns = self.nsproxy.lock_irqsave();
         let mut nums = [0u32; 4];
         let nn = self.identity.probe_numbers_into(&mut nums);
+        { let sv = Arc::strong_count(&*ns); if sv >= 0xFFFF0000usize { warn!("[PIDWRAP] strong near-wrap {:#x}", sv); } }
         warn!("[PDDROP] iid={} nbind={} n0={} n1={} n2={} n3={} procdata={:p} ns={:p} strong={}", self.identity.id().get(), nn, nums[0], nums[1], nums[2], nums[3], self as *const ProcessData, Arc::as_ptr(&*ns), Arc::strong_count(&*ns));
         drop(ns);
         self.retire_mm_owner();
@@ -366,6 +367,13 @@ impl ProcessNamespaceUpdate<'_> {
         let replacement = Arc::new(replacement);
         replacement.probe_slots("NSNEW", Arc::as_ptr(&replacement) as usize, Arc::strong_count(&replacement));
         crate::dr_watch::arm_new("nsp", Arc::as_ptr(&replacement) as usize);
+        unsafe {
+            let s = Arc::as_ptr(&replacement) as *const usize;
+            warn!("[SRCCHECK-NS] pre slots={:#x} {:#x} {:#x} {:#x} {:#x} {:#x}",
+                core::ptr::read_unaligned(s), core::ptr::read_unaligned(s.add(1)),
+                core::ptr::read_unaligned(s.add(2)), core::ptr::read_unaligned(s.add(3)),
+                core::ptr::read_unaligned(s.add(4)), core::ptr::read_unaligned(s.add(5)));
+        }
         let previous = {
             let mut current = self.publication.lock_irqsave();
             core::mem::replace(&mut *current, replacement)
