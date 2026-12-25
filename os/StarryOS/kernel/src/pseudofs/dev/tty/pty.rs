@@ -347,7 +347,7 @@ pub(crate) fn create_pty_pair() -> (Arc<PtyDriver>, Arc<PtyDriver>, Arc<PtyLink>
         {
             let p = Arc::as_ptr(&link) as *const usize;
             warn!("[SRCCHECK-GEN] kind=ptylink arc={:#x} epoch={} q0={:#x} q1={:#x} q2={:#x} q3={:#x} q4={:#x} q5={:#x} src=none",
-                  Arc::as_ptr(&link) as usize, crate::mm::aspace::objects::cowanchor_epoch(),
+                  Arc::as_ptr(&link) as usize, crate::mm::cowanchor_epoch(),
                   unsafe { *p.add(0) }, unsafe { *p.add(1) }, unsafe { *p.add(2) },
                   unsafe { *p.add(3) }, unsafe { *p.add(4) }, unsafe { *p.add(5) });
         }
