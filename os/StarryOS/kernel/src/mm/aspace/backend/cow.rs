@@ -161,7 +161,6 @@ impl CowPageIndexEntry {
     }
 
     // [PROBE8][SRCCHECK] fix11: template-source owner-pair validation + src+-64B dump.
-    if bytes.len() >= 88 { warn!("[SRCCHECK] BAD-cap len={} alloc={:#x}", bytes.len(), alloc); }
     // Catches "who first writes 0x1000/0x2086b0 into the owner field": constructor backfill
     // AND insert_reserved source-entry point. warn-only, capped at 256 BAD / 16 ok.
     fn srcheck(&self, tag: &str) {
