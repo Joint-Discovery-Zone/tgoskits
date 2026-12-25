@@ -293,3 +293,60 @@ mod tests {
         assert_eq!(&raw[132..], original_tail.as_slice());
     }
 }
+
+
+#[cfg(test)]
+mod output_len_tests {
+    use super::*;
+    use alloc::vec;
+    use crate::endian::DiskFormat;
+
+    #[test]
+    fn to_disk_bytes_rejects_short_buffers_without_panicking() {
+        let inode = Ext4Inode::default();
+        // fix6-R4 panic site: a sub-128 buffer must be rejected, not panic.
+        for len in [0usize, 1, 127] {
+            let mut buf = vec![0u8; len];
+            inode.to_disk_bytes(&mut buf); // must not panic
+            let err = inode
+                .to_disk_bytes_checked(&mut buf)
+                .expect_err("short inode buffer must be rejected");
+            assert_eq!(err.kind(), crate::Ext4ErrorKind::Corrupted);
+        }
+        // A GOOD_OLD-sized buffer is accepted.
+        let mut buf = vec![0u8; Ext4Inode::GOOD_OLD_INODE_SIZE as usize];
+        inode
+            .to_disk_bytes_checked(&mut buf)
+            .expect("128-byte inode buffer must be accepted");
+    }
+
+    #[test]
+    fn inode_roundtrip_preserves_core_fields() {
+        let mut inode = Ext4Inode::default();
+        inode.i_mode = 0o100644;
+        inode.i_size_lo = 4242;
+        let mut buf = vec![0u8; Ext4Inode::GOOD_OLD_INODE_SIZE as usize];
+        inode.to_disk_bytes_checked(&mut buf).unwrap();
+        let back = Ext4Inode::from_disk_bytes(&buf);
+        assert_eq!(back.i_mode, 0o100644);
+        assert_eq!(back.i_size_lo, 4242);
+    }
+
+    #[test]
+    fn extent_short_buffer_rejected_without_panic() {
+        let hdr = Ext4ExtentHeader {
+            eh_magic: 0xF30A,
+            eh_entries: 1,
+            eh_max: 4,
+            eh_depth: 0,
+            eh_generation: 0,
+        };
+        for len in [0usize, 1, 11] {
+            let mut buf = vec![0u8; len];
+            hdr.to_disk_bytes(&mut buf); // must not panic
+            assert!(hdr.to_disk_bytes_checked(&mut buf).is_err());
+        }
+        let mut buf = vec![0u8; 12];
+        assert!(hdr.to_disk_bytes_checked(&mut buf).is_ok());
+    }
+}

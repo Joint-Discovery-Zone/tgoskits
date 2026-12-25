@@ -1072,6 +1072,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn inode_cache_size_rejects_impossible_superblock_values() {
+        let mk = |inode_size: u16| Ext4Superblock {
+            s_log_block_size: 2,
+            s_inode_size: inode_size,
+            ..Default::default()
+        };
+
+        // Regular and legacy-fallback sizes stay accepted.
+        assert_eq!(Ext4FileSystem::inode_cache_size(&mk(256)).unwrap(), 256);
+        assert_eq!(
+            Ext4FileSystem::inode_cache_size(&mk(0)).unwrap(),
+            GOOD_OLD_INODE_SIZE as usize
+        );
+
+        // The poison value {N=1} that produced "slice of length 1" must be
+        // rejected at mount time instead of sizing a 1-byte inode buffer;
+        // non-powers-of-two and sizes above the block size are out too.
+        for size in [1u16, 300, 8192] {
+            assert!(
+                Ext4FileSystem::inode_cache_size(&mk(size)).is_err(),
+                "s_inode_size={size} must be rejected"
+            );
+        }
+    }
+
+    #[test]
     fn journal_mapping_must_not_change_during_replay() {
         let journal_inode = InodeNumber::new(JOURNAL_FILE_INODE as u32).unwrap();
         let other_inode = InodeNumber::new(JOURNAL_FILE_INODE as u32 + 1).unwrap();
