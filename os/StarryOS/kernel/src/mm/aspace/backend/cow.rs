@@ -151,6 +151,7 @@ impl CowPageIndexEntry {
             shadow_owner: [0, 0],
         };
         e.shadow_owner = e.owner_raw();
+        e.srcheck("pending");
         e
     }
 
@@ -159,9 +160,33 @@ impl CowPageIndexEntry {
         unsafe { core::ptr::read(&self.owner as *const CowPageIndexOwner as *const [usize; 2]) }
     }
 
+    // [PROBE8][SRCCHECK] fix11: template-source owner-pair validation + src+-64B dump.
+    // Catches "who first writes 0x1000/0x2086b0 into the owner field": constructor backfill
+    // AND insert_reserved source-entry point. warn-only, capped at 256 BAD / 16 ok.
+    fn srcheck(&self, tag: &str) {
+        static N: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        let raw = self.owner_raw();
+        let disc_ok = raw[0] <= 1;
+        let ptr = raw[1];
+        let ptr_ok = (ptr >= 0xffff800000000000) && (ptr < 0xffff800080000000) && (ptr & 7) == 0;
+        if !(disc_ok && ptr_ok) {
+            if n < 256 {
+                let base = self as *const _ as *const u8;
+                let mut dump = [0u8; 128];
+                unsafe { core::ptr::copy_nonoverlapping(base.wrapping_sub(64), dump.as_mut_ptr(), 128) };
+                warn!("[SRCCHECK] BAD tag={} entry={:#x} disc={:#x} ptr={:#x} n={} dump128={:02x?}", tag, base as usize, raw[0], raw[1], n, dump);
+            }
+        } else if n < 16 {
+            let base = self as *const _ as *const u8;
+            warn!("[SRCCHECK] ok tag={} entry={:#x} disc={:#x} ptr={:#x} n={}", tag, base as usize, raw[0], raw[1], n);
+        }
+    }
+
     // [PROBE8][SHADOW] legitimate owner write: sync shadow in the same critical section.
     fn replace_owner(&mut self, new: CowPageIndexOwner) -> CowPageIndexOwner {
         self.shadow_owner = unsafe { core::ptr::read(&new as *const CowPageIndexOwner as *const [usize; 2]) };
+        self.srcheck("replace");
         core::mem::replace(&mut self.owner, new)
     }
 
@@ -173,6 +198,7 @@ impl CowPageIndexEntry {
             shadow_owner: [0, 0],
         };
         e.shadow_owner = e.owner_raw();
+        e.srcheck("published");
         e
     }
 

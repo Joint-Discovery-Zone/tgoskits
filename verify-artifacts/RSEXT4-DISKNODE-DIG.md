@@ -92,6 +92,8 @@ panic 前最后用户态信号：`[PDDROP] procdata=0xffff800076f2f0`（串口�
 
 ## 2. 假说排序
 
+> **翻转钉注**：m00277 曾升 H-独立 70%（inode_cache_size 缺下界与 len==1 字面吻合）；e2fsck CLEAN 证盘面合法、panic 在读-atime 非 create，畸形输入不可达，len-1 唯一来源为内存副本毒写，故回归 H-下游 85%。
+
 ### H-下游（内存野写 → 缓存 Vec 腐化 → 序列化 panic）≈ 85%
 
 依据（静态证据链，逐条）：
@@ -226,3 +228,45 @@ UAF-after-retirement 野写（{1,N} 毒值族）
   - ④ 校验移位覆盖 + s_inode_size 对块大小/128 下界合法性检查；
   - ⑤ write_inode_bytes_static 序列化前长度断言；
   - ⑥ from_disk_bytes 全系调用点（extent/间接块）长度契约审计。
+
+## 9. fix7c 落地状态与 execve 判别场景表（2026-12-25 补）
+
+### 9.1 fix7c 批次 commit 清单（只读审计线产出的源码改动，按 ①→②→③→④→⑥ 序）
+
+| fix7c-N | commit | 内容 | 测试 |
+|---|---|---|---|
+| fix7c-1 | `1b9f126d7` | mount 校验 `inode_cache_size`（s_inode_size 非 2 幂 / <128 / >块大小 拒绝；0→128 兜底保留；两调用点 `?` 传播） | 已写已跑：`inode_cache_size_rejects_impossible_superblock_values` PASS |
+| fix7c-2 | `c4d8f46a5` | disk_format 输出窄化：`min_disk_bytes()`/`to_disk_bytes_checked()`/`reject_short()` 基建 + Ext4ExtentHeader/Idx/Extent/Ext4Inode 四处 `to_disk_bytes` 短缓冲守卫（reject_short 后 return）；移除 fix7b 三处临时探针（SHORT_BUF/BAD_RANGE/BAD_SLICE）；blockgroup_description/entries/superblock disk.rs 同型守卫 | 已写已跑：`output_len_tests` 3 项 PASS |
+| fix7c-3 | `21c723180` | 写侧调用对齐 `to_disk_bytes_checked`（ext4/fs.rs、checksum/inode.rs） | 随批回归 PASS |
+| fix7c-4 | `d256820f4` | jbd2 jbdstruct.rs 短缓冲守卫（`CommitHeader::min_disk_bytes=60`） | 已写已跑：`checked_journal_superblock_codec_rejects_short_buffers` PASS |
+| fix7c-6 | `eef67ae61` | 回归测试补齐（output_len_tests + mount 校验测试） | `CARGO_TARGET_DIR=/tmp/fsdig-target cargo test -p rsext4` = **710 passed / 0 failed**（原 709 + 新 1） |
+
+（fix7c-5 = `45980320e` typed BadSlice/BadRange contexts，早前已落。）
+
+### 9.2 判别场景表：guard 命中 vs panic 消失的组合读法
+
+观察窗：fix7c 批次进入 soak 后的 fork 风暴轮次。两个观测位：
+**(a) guard 命中** = `[DFMT] SHORT-BUF-REJECT` / `reject_short` 计数日志或 mount 校验拒绝
+（s_inode_size 非法 → `bad_superblock:inode_size`）；
+**(b) execve panic** = `os/StarryOS/kernel/src/task/user.rs:174:30: execve must leave a
+valid address space: RuntimeFailure(2)`（fix10 R15 签名）。
+
+| # | (a) guard | (b) execve panic | 判读 |
+|---|---|---|---|
+| S1 | 命中 | 同时消失 | **H-独立 闭合证据**：畸形磁盘/缓存数据经守卫拒绝后两条崩溃链同时断——execve 的 RuntimeFailure(2) 与 disknode:169 同源于「未校验的解析产物流进下游」，解析容错缺陷即共同根因，fix7c 为闭环修复 |
+| S2 | 命中 | 仍在 | 两条独立链：disknode 链已被守卫拦下；execve:174 的 `RuntimeFailure(2)` 另有根因（或仍处腐化活动中）→ execve 链需独立开列（H-下游 未闭合，内存野写者仍活跃） |
+| S3 | 不命中（计数 0） | 消失 | 观察窗内未触发畸形输入；panic 消失不可归因 fix7c（可能是 fix3-writer2 批次或随机性），需加大样本或 A/B（revert fix7c）复核 |
+| S4 | 不命中 | 仍在 | fix7c 未参与这两条链的触发路径；维持 H-下游 主判（≈85%）并继续 UAF-after-retirement 腐化战役 |
+
+主判排序不变（H-下游 ≈85% / H-独立 ≈10% / 其他 ≈5%）：fix7c 是**防御加固**而非根因修复，
+S1 只把 H-独立 抬到实锤、S2/S4 维持 H-下游。若守卫命中日志中 `bytes.len()==1`
+（恰为 panic 签名的 `slice of length 1`）则毒值纹理直接可见，属 H-下游 写坏缓存 Vec
+的实锤线索（期望 {0x1,0x21} 族）。
+
+### 9.3 执行环境备注
+
+- 全部 commit 落在 `/workspace/tgoskits`（zeionl/dsh-on-starryos）工作树；
+  `cargo test` 全程 `CARGO_TARGET_DIR=/tmp/fsdig-target` 隔离，未触碰共享构建树；
+  未运行 build/qemu/soak。
+- 测试共 18 个 bin：452+3+1+34+12+5+25+51+3+32+2+44+4+6+8+6+22 = 710 通过，
+  含新测试 4 项点名命中（output_len_tests×3 + inode_cache_size 校验×1）。

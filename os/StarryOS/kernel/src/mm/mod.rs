@@ -2,6 +2,7 @@
 
 mod access;
 mod aspace;
+pub(crate) use self::aspace::objects::cowanchor_epoch;
 mod io;
 mod layout;
 mod loader;
