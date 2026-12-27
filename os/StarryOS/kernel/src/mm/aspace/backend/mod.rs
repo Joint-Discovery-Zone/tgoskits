@@ -260,10 +260,13 @@ where
 /// only). The sentinel cannot distinguish true free-after-write from legal
 /// cross-allocator-domain frame reuse (kernel stacks/page tables bypass it),
 /// so every hit is a suspected false positive; enable manually for forensics.
+#[allow(dead_code)]
 const POISON_SENTINEL: bool = true;
+#[allow(dead_code)]
 const POISON_CANARY: u64 = 0xDEAD_BEEF_CAFE_F00D;
 
 /// Fill a to-be-freed frame with the canary pattern.
+#[allow(dead_code)]
 fn poison_free_frame(vaddr: VirtAddr, size: usize) {
     if !POISON_SENTINEL {
         return;
@@ -277,6 +280,7 @@ fn poison_free_frame(vaddr: VirtAddr, size: usize) {
 
 /// Check canary integrity of a freshly allocated (not yet zeroed) frame.
 /// Partial canary = a stale writer wrote into this frame while it was free.
+#[allow(dead_code)]
 fn poison_check_frame(paddr: PhysAddr, vaddr: VirtAddr, size: usize) {
     if !POISON_SENTINEL {
         return;
