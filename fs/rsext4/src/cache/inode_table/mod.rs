@@ -8,7 +8,7 @@ use alloc::{
     sync::{Arc, Weak},
     vec::Vec,
 };
-use core::sync::atomic::AtomicBool;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 pub(crate) use demand::InodeLoadVersion;
 pub use reader::InodeCacheReader;
@@ -337,6 +337,7 @@ impl InodeCache {
             .get(&inode_num)
             .cloned()
             .ok_or(Ext4Error::corrupted())?;
+        self.guard_raw_inode_len(&cached)?;
         f(
             &mut cached.inode,
             Arc::make_mut(&mut cached.raw_inode).as_mut_slice(),
