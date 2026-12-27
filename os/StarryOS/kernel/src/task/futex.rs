@@ -604,14 +604,16 @@ impl WaitQueue {
                     return Ok(true);
                 }
                 CurrentParkStart::Notified if task.interrupted() => {
-                    if !Self::cancel_waiter(self, &task, generation) {
+                    if Self::cancel_waiter(self, &task, generation).woken_by_waker() {
+                        task.as_thread().wait_state().finish(generation);
                         return Ok(true);
                     }
                     let _ = task.take_interrupt();
                     return Err(FutexAccessError::Operation(crate::Errno::EINTR).into());
                 }
                 CurrentParkStart::Notified => {
-                    if !Self::cancel_waiter(self, &task, generation) {
+                    if Self::cancel_waiter(self, &task, generation).woken_by_waker() {
+                        task.as_thread().wait_state().finish(generation);
                         return Ok(true);
                     }
                     let deadline_expired = deadline
@@ -638,9 +640,9 @@ impl WaitQueue {
                         if park_result.is_ok() {
                             observer.before_interrupt_cancel(&task);
                         }
-                        let cancelled = Self::cancel_waiter(self, &task, generation);
+                        let outcome = Self::cancel_waiter(self, &task, generation);
                         park_result?;
-                        if !cancelled {
+                        if outcome.woken_by_waker() {
                             return Ok(true);
                         }
                         let _ = task.take_interrupt();
