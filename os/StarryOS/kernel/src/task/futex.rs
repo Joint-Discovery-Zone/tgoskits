@@ -654,7 +654,7 @@ impl WaitQueue {
         generation: u64,
     ) -> Result<CurrentParkStart, FutexAccessError> {
         Self::begin_repark_with(scheduler::thread::current::begin_current_park, || {
-            let _ = Self::cancel_waiter(self, task, generation);
+            Self::cancel_waiter(self, task, generation)
         })
     }
 
