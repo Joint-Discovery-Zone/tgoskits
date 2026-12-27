@@ -8,7 +8,7 @@ use core::{
 
 use super::{RawSpinLock, WaitOrder, wait::WaitSet};
 use crate::{
-    runtime::task_runtime,
+    runtime::{lock::PreemptScope, task_runtime},
     thread::{
         TaskError, ThreadId, ThreadWakeHandle, WaitWakeClaim, WaitWakeClaimState, WaitWakeDelivery,
         WakeIntent,
@@ -60,6 +60,19 @@ pub enum WaitQueueRegistration<G> {
     Armed(G),
     /// A notification crossed the predicate-to-registration window.
     Retry(G),
+}
+
+/// Outcome of one single-waiter notification attempt.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NotifyOneOutcome {
+    /// One waiter was selected and its wake was delivered.
+    Delivered,
+    /// No waiter was queued, or every queue entry was stale.
+    Empty,
+    /// The selected waiter could not be placed on any target CPU and was
+    /// requeued. Previously folded into `false`, which a one-shot producer
+    /// reads as "queue empty", stranding the waiter until its deadline.
+    RequeuedUnavailable,
 }
 
 impl WaitQueueWakeToken {
@@ -254,6 +267,55 @@ impl WaitQueue {
         }
         let _preempt = PreemptScope::enter();
         self.notify_one_preempt_disabled(WakeIntent::Normal)
+    }
+
+    fn notify_one_preempt_disabled(&self, intent: WakeIntent) -> NotifyOneOutcome {
+        let mut selected = {
+            let _guard = self.publication.lock_irqsave();
+            self.notification_generation.fetch_add(1, Ordering::Release);
+            self.waiters.pop(None)
+        };
+        // Keep unavailable entries out of the index until the sweep ends,
+        // mirroring `notify`: otherwise the same entry could be selected
+        // forever. Only failed task-context deliveries allocate, outside all
+        // guards.
+        let mut retry = Vec::new();
+        while let Some(node) = selected {
+            if node.claim.select() {
+                match node.wake.deliver_wait_claim_from_task(&node.claim, intent) {
+                    WaitWakeDelivery::Delivered => {
+                        for node in retry {
+                            if node
+                                .publish(&self.publication, |_| node.claim.requeue_cancelled())
+                                .is_err()
+                            {
+                                node.claim.deactivate();
+                            }
+                        }
+                        return NotifyOneOutcome::Delivered;
+                    }
+                    WaitWakeDelivery::Unavailable => retry.push(node),
+                    WaitWakeDelivery::Cancelled | WaitWakeDelivery::Exited => {}
+                }
+            }
+            selected = self.waiters.pop(None);
+        }
+        let mut requeued = false;
+        for node in retry {
+            if node
+                .publish(&self.publication, |_| node.claim.requeue_cancelled())
+                .is_err()
+            {
+                node.claim.deactivate();
+            } else {
+                requeued = true;
+            }
+        }
+        if requeued {
+            NotifyOneOutcome::RequeuedUnavailable
+        } else {
+            NotifyOneOutcome::Empty
+        }
     }
 
     /// Selects one waiter with Linux `WF_SYNC` scheduling intent.

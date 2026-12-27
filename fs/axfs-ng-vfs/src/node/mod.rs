@@ -23,7 +23,8 @@ use inherit_methods_macro::inherit_methods;
 use smallvec::SmallVec;
 
 use crate::{
-    FilesystemOps, InodeLock, Metadata, MetadataUpdate, NamespaceAccess, NodeType, RawSpinLock,
+    FilesystemOps, InodeLock, Metadata, MetadataUpdate, FileTime, NamespaceAccess, NodeType,
+    RawSpinLock,
     RawSpinLockGuard, VfsError, VfsResult, WritebackPolicy, namespace::BindingCheck, path::PathBuf,
 };
 
@@ -91,7 +92,7 @@ pub trait NodeOps: Send + Sync + 'static {
     /// Records an automatic access-time update, rather than an explicit setattr.
     fn record_read_access(&self, atime: Duration) -> VfsResult<()> {
         self.update_metadata(MetadataUpdate {
-            atime: Some(atime),
+            atime: Some(FileTime::from_duration_saturating(atime)),
             ..Default::default()
         })
     }
