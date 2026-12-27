@@ -280,19 +280,13 @@ impl WaitQueue {
         // forever. Only failed task-context deliveries allocate, outside all
         // guards.
         let mut retry = Vec::new();
+        let mut delivered = false;
         while let Some(node) = selected {
             if node.claim.select() {
                 match node.wake.deliver_wait_claim_from_task(&node.claim, intent) {
                     WaitWakeDelivery::Delivered => {
-                        for node in retry {
-                            if node
-                                .publish(&self.publication, |_| node.claim.requeue_cancelled())
-                                .is_err()
-                            {
-                                node.claim.deactivate();
-                            }
-                        }
-                        return NotifyOneOutcome::Delivered;
+                        delivered = true;
+                        break;
                     }
                     WaitWakeDelivery::Unavailable => retry.push(node),
                     WaitWakeDelivery::Cancelled | WaitWakeDelivery::Exited => {}
@@ -311,7 +305,9 @@ impl WaitQueue {
                 requeued = true;
             }
         }
-        if requeued {
+        if delivered {
+            NotifyOneOutcome::Delivered
+        } else if requeued {
             NotifyOneOutcome::RequeuedUnavailable
         } else {
             NotifyOneOutcome::Empty
