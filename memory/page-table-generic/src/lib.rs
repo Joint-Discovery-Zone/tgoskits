@@ -293,6 +293,24 @@ pub trait TableMeta: Sync + Send + Clone + Copy + 'static {
         Self::flush_batch(vaddrs);
     }
 
+    /// Completes invalidation after changes confined to leaf descriptors that
+    /// never placed bytes into the instruction stream.
+    ///
+    /// Data mappings never contribute instructions, so this path skips any
+    /// cross-modifying-code serialization; the invalidation scope itself is
+    /// unchanged from [`Self::flush_leaf_batch`].
+    fn flush_leaf_batch_data(vaddrs: &[VirtAddr]) {
+        Self::flush_leaf_batch(vaddrs);
+    }
+
+    /// Serializes instruction fetch after modified bytes may have entered the
+    /// instruction stream.
+    ///
+    /// Called once per operation, after the data-side invalidation, when the
+    /// old or the new permissions are executable. Architectures with a
+    /// coherent instruction cache need no work; the default is a no-op.
+    fn serialize_instruction_fetch() {}
+
     /// Completes invalidation after clearing an old descriptor, before its
     /// replacement is installed or a withdrawal is reported as complete.
     ///
