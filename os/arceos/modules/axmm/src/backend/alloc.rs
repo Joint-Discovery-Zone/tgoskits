@@ -164,13 +164,13 @@ impl KernelVirtualAllocationBackend {
 // ===== poison sentinel (forensic build only) =====
 /// MASTER SWITCH: disabled by default (forensic builds only); see kernel-side
 /// note — sentinel cannot tell true free-after-write from legal cross-domain reuse.
-#[allow(dead_code)]
+#[cfg(probe)]
 const POISON_SENTINEL: bool = false;
-#[allow(dead_code)]
+#[cfg(probe)]
 const POISON_CANARY: u64 = 0xDEAD_BEEF_CAFE_F00D;
 
 /// Fill a to-be-freed frame with the canary pattern.
-#[allow(dead_code)]
+#[cfg(probe)]
 fn poison_free_frame(vaddr: VirtAddr, size: usize) {
     if !POISON_SENTINEL {
         return;
@@ -184,7 +184,7 @@ fn poison_free_frame(vaddr: VirtAddr, size: usize) {
 
 /// Check canary integrity of a freshly allocated (not yet zeroed) frame.
 /// Partial canary = a stale writer wrote into this frame while it was free.
-#[allow(dead_code)]
+#[cfg(probe)]
 fn poison_check_frame(paddr: PhysAddr, vaddr: VirtAddr, size: usize) {
     if !POISON_SENTINEL {
         return;

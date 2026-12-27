@@ -8,7 +8,9 @@ use alloc::{
     sync::{Arc, Weak},
     vec::Vec,
 };
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, Ordering};
+#[cfg(probe)]
+use core::sync::atomic::AtomicU64;
 
 pub(crate) use demand::InodeLoadVersion;
 pub use reader::InodeCacheReader;
@@ -22,6 +24,7 @@ use crate::{
     error::*,
 };
 
+#[cfg(probe)]
 static INODE_GUARD_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Cache key for one global inode number.
@@ -327,6 +330,7 @@ impl InodeCache {
     /// - candidate B (inode_size stomped): inode_size = 1 and a legitimately
     ///   short Vec (len = cap = 1, built by `initialize_zeroed`);
     /// - poison texture in the buffer itself: head shows 0x01/0x21 bytes.
+    #[cfg(probe)]
     fn guard_raw_inode_len(&self, cached: &CachedInode) -> Ext4Result<()> {
         let raw: &Vec<u8> = &cached.raw_inode;
         let (vec_len, vec_cap) = (raw.len(), raw.capacity());
@@ -371,6 +375,7 @@ impl InodeCache {
             .get(&inode_num)
             .cloned()
             .ok_or(Ext4Error::corrupted())?;
+        #[cfg(probe)]
         self.guard_raw_inode_len(&cached)?;
         f(
             &mut cached.inode,
