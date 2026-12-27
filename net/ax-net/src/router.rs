@@ -1118,7 +1118,20 @@ fn dispatch_unicast_packet(
                     })
                 })
         } else {
-            routes.select_route_for_source(&dst_addr, &src_addr)
+            // Linux consults the local table before the main table (see
+            // `ip route show table local`): anything covered by a loopback
+            // rule - 127.0.0.0/8 or an /32 route for one of the host's own
+            // addresses - is delivered through the loopback RX path no matter
+            // which local address the source picked. Rule::dev is a devices
+            // slot index (holes left by remove_device included), so resolve
+            // the loopback device to its real slot before matching.
+            let lo_dev = devices.iter().position(|slot| {
+                slot.as_ref()
+                    .is_some_and(|device| device.interface_id == InterfaceId::LOOPBACK)
+            });
+            lo_dev
+                .and_then(|lo_dev| routes.select_local_route(&dst_addr, lo_dev))
+                .or_else(|| routes.select_route_for_source(&dst_addr, &src_addr))
         };
         let Some(route) = selected else {
             debug!(

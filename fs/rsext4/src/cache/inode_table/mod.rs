@@ -8,7 +8,7 @@ use alloc::{
     sync::{Arc, Weak},
     vec::Vec,
 };
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub(crate) use demand::InodeLoadVersion;
 pub use reader::InodeCacheReader;
@@ -21,6 +21,8 @@ use crate::{
     disknode::*,
     error::*,
 };
+
+static INODE_GUARD_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Cache key for one global inode number.
 pub type InodeCacheKey = InodeNumber;
