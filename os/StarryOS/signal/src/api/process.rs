@@ -6,7 +6,7 @@ use core::{
     array,
     mem::{offset_of, size_of},
     ops::{Index, IndexMut},
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 use ax_runtime::task::sync::RawSpinLock;
