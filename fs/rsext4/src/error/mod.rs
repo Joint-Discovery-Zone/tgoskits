@@ -321,6 +321,11 @@ impl Ext4Error {
     }
 
     /// Creates a file-too-large error.
+    /// A fixed-offset disk-format write hit a buffer shorter than the field.
+    pub const fn bad_slice(site: &'static str, need: usize, got: usize) -> Self {
+        Self::corrupted().with_context(ErrorContext::BadSlice { site, need, got })
+    }
+
     pub const fn file_too_large() -> Self {
         Self::new(Ext4ErrorKind::FileTooLarge)
     }
