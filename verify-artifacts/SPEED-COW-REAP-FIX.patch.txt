@@ -1,0 +1,153 @@
+# SPEED-COW-REAP-FIX：最小修复设计（PATCH 草图，未应用）
+#
+# 对应根因：verify-artifacts/SPEED-COW-REAP.md
+# 目标：闭合「独占判定 → 写位翻转」的无锁窗口，保证同帧至多一侧可写。
+# 性质：设计草图（design-only），未在工作区应用、未编译验证（约束：工作区只读）。
+# 应用前须由 fix-tlb/负责人在源码树落地并跑 COW/fork 回归（monkey-02v / mapping-churn / cross-modify / fork-200）。
+
+# ============================================================
+# 方案 A（推荐·精确修）：把独占判定与写位翻转合并进同一 mapping_graph 临界区
+# ============================================================
+# 现状（cow.rs）：
+#   handle_cow_fault:
+#     let owner = self.prepare_cow_fault(...)?;   // 内部 exclusively_mapped_by() lock+unlock
+#     owner.page.prepare_executable_mapping(...);
+#     match owner.transition {
+#       Updated => pt.protect_page(vaddr, vma_flags),   // 锁外翻写位 ← 窗口
+#       ...
+#     }
+#
+# 修法：为 PageObject 增加一个「持有 graph 锁时判定并回调翻写位」的门；
+#       独占判定为真则在同一锁内立刻 protect_page，杜绝判定与生效分离。
+
+--- a/os/StarryOS/kernel/src/mm/aspace/objects.rs
++++ b/os/StarryOS/kernel/src/mm/aspace/objects.rs
+@@ impl PageObject {
++    /// Atomically decide the COW `Updated` fast path and flip the write bit
++    /// under one `mapping_graph` critical section.  Returns `true` when the
++    /// flip was applied (frame stayed exclusive for the whole section);
++    /// `false` when the caller must fall back to the copy path.
++    ///
++    /// Closing the decide/act gap is required for correctness: publishing or
++    /// detaching a reverse-mapping key from another address space must never
++    /// interleave between the exclusivity test and the PTE write-enable, or
++    /// two address spaces can hold writable PTEs to one frame (double-sided
++    /// single-frame corruption, e.g. bash `& + wait` clobbering `bgpids`).
++    pub(crate) fn try_exclusive_write_flip<F>(
++        &self,
++        mm_id: AddressSpaceId,
++        flip: F,
++    ) -> bool
++    where
++        F: FnOnce() -> bool,
++    {
++        let _graph = self.mapping_graph.lock_irqsave();
++        if !matches!(self.state(), PageState::Present | PageState::LazyFree) {
++            return false;
++        }
++        let mappings = self.mapping_refs.load(Ordering::Acquire);
++        let exclusive = mappings != 0
++            && self.rmap.all_mappings_belong_to(mm_id, mappings);
++        if !exclusive {
++            return false;
++        }
++        // Perform the write-enable while STILL holding the graph lock, so no
++        // concurrent publish/detach can make this frame shared in between.
++        flip()
++    }
+ }
+
+--- a/os/StarryOS/kernel/src/mm/aspace/backend/cow.rs
++++ b/os/StarryOS/kernel/src/mm/aspace/backend/cow.rs
+@@ fn handle_cow_fault
+     fn handle_cow_fault(
+         &self,
+         space_id: AddressSpaceId,
+         ...
+         pt: &mut PageTable,
+     ) -> StarryResult<PreparedPteOwner> {
+-        let owner = self.prepare_cow_fault(space_id, vaddr, paddr, leaf_size, vma_flags)?;
+-        owner
+-            .page
+-            .prepare_executable_mapping(owner.paddr, leaf_size, vma_flags);
+-        let apply_result = match owner.transition {
+-            super::PteOwnerTransition::Updated => pt.protect_page(vaddr, vma_flags),
+-            super::PteOwnerTransition::Replaced => pt.remap_page(vaddr, owner.paddr, vma_flags),
+-            super::PteOwnerTransition::Installed => return Err(StarryError::BadState),
+-        };
++        // Fast path: decide exclusivity AND flip the write bit atomically under
++        // the page's mapping_graph.  prepare_cow_fault's `Updated` decision is
++        // re-validated here inside the same critical section as the flip.
++        if let Some(page) = self
++            .page_object_for_frame(paddr)
++            .filter(|p| !ZeroPage::owns(p) && p.frame().provider::<CachedFilePage>().is_none())
++        {
++            let flipped = page.try_exclusive_write_flip(space_id, || {
++                pt.protect_page(vaddr, vma_flags)
++                    .map(|n| n == leaf_size)
++                    .unwrap_or(false)
++            });
++            if flipped {
++                page.prepare_executable_mapping(paddr, leaf_size, vma_flags);
++                return Ok(PreparedPteOwner::updated(
++                    vaddr, paddr, leaf_size, page.clone(),
++                    /* resident_kind same as prepare_cow_fault */ page.resident_kind(),
++                ));
++            }
++        }
++
++        // Copy path (shared / zero / cached-source): unchanged semantics.
++        let owner = self.prepare_cow_fault_copy(space_id, vaddr, paddr, leaf_size, vma_flags)?;
++        owner
++            .page
++            .prepare_executable_mapping(owner.paddr, leaf_size, vma_flags);
++        let apply_result = pt.remap_page(vaddr, owner.paddr, vma_flags);
+         match apply_result {
+             ...  // unchanged error handling (discard_pending_page on failure)
+         }
+     }
+
+# 说明：
+#  - try_exclusive_write_flip 内 flip 闭包返回「翻位成功且叶长匹配」。
+#  - 原 prepare_cow_fault 拆成两半：免拷快路径（现由 try_exclusive_write_flip 承担）
+#    与拷贝路径 prepare_cow_fault_copy（alloc+copy，语义不变）。
+#  - resident_kind 计算需与原 prepare_cow_fault 的 Updated 分支一致
+#    （file-backed 且含 WRITE → Some(RssKind::Anon)，否则 page.resident_kind()）。
+
+# ============================================================
+# 方案 B（保守兜底·更小改动）：粘滞「曾共享」位，共享帧永不做免拷快路径
+# ============================================================
+# 若方案 A 因 borrow-checker（flip 需 &mut PageTable 而 graph 锁借用 &self）
+# 难以在不改锁层次下落地，则用粘滞位：一旦某帧被第二个地址空间映射过，
+# 就地记 shared=true，此后 exclusively_mapped_by 恒返回 false（强制拷贝）。
+# 牺牲少量 fork 后首次写的性能，换绝对正确。
+
+--- a/os/StarryOS/kernel/src/mm/aspace/objects.rs
++++ b/os/StarryOS/kernel/src/mm/aspace/objects.rs
+@@ struct PageObject / RmapSet {
++    // Sticky: set once when mapping_refs grows beyond 1 (a second address
++    // space maps this frame).  Cleared only on full reclamation.  While set,
++    // the COW Updated fast path is disabled (always copy).
++    ever_shared: AtomicBool,
+@@ fn publish_slot_graph_checked (and with_fault_pte_graph publish branch):
++    if next_refs > 1 {
++        self.ever_shared.store(true, Ordering::Release);
++    }
+@@ fn exclusively_mapped_by:
+-        mappings != 0 && self.rmap.all_mappings_belong_to(mm_id, mappings)
++        mappings == 1
++            && !self.ever_shared.load(Ordering::Acquire)
++            && self.rmap.all_mappings_belong_to(mm_id, mappings)
+
+# ============================================================
+# 验收标准（落地后必跑）
+# ============================================================
+# 1. 复现探针：bash `cmd &` + `wait`（T3）、`fork-200` —— 不再 SIGSEGV@VA:0x8；
+#    bgpids 指针非零、bgpids_index 单调递增不撕裂。
+# 2. 回归：monkey-02v / mapping-churn / cross-modify —— SIGILL==0 不变坏；
+#    futex T1-v2 200 轮 0 丢唤醒。
+# 3. COW 语义：`exclusively_mapped_by` 仍允许「单地址空间大 folio 拆分」场景
+#    （mapping_refs 可 >1 但同 mm_id），确保不把合法共享误判为需拷贝而退化
+#    （方案 B 会牺牲此优化，需在注释标注）。
+# 4. 多核：经 run_on_cpu_sync / TLB shootdown 路径验证写位翻转的可见性，
+#    与问题1 的取指序列化改动协同（不回退 cache.rs/paging.rs 的 icache 修复）。
