@@ -1,0 +1,25 @@
+koffi 3.1.1 npm 包 cnoke.cjs 内嵌 CMake 模板补丁：把硬编码的 -march=x86-64-v2
+（= SSE4.1+SSE4.2+POPCNT 基线）降回 x86-64 基线（SSE2），使重建产物在纯
+`-cpu qemu64`（SSE2-only）的 guest 上不再触发 SSE4.1 #UD/SIGILL。
+
+应用方法（在 koffi 包根目录，即含 cnoke.cjs 的目录）：
+  patch -p0 < koffi-cnoke-march-x86-64.patch
+或等价地：
+  sed -i 's/march=x86-64-v2/march=x86-64/g' cnoke.cjs
+
+原始位置：koffi@3.1.1/cnoke.cjs:320-321（行号以 3.1.1 为准）。
+注意：源码是 JS 模板字符串，字面量中美元符带反斜杠（\${lang}），本补丁保持原样。
+
+--- cnoke.cjs
++++ cnoke.cjs
+@@ -317,8 +317,8 @@
+ if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" OR CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+     if(CMAKE_SYSTEM_PROCESSOR MATCHES "(amd64|x86_64)")
+         foreach(lang C CXX)
+-            set(CMAKE_\${lang}_FLAGS_RELEASE "\${CMAKE_\${lang}_FLAGS_RELEASE} -march=x86-64-v2")
+-            set(CMAKE_\${lang}_FLAGS_RELWITHDEBINFO "\${CMAKE_\${lang}_FLAGS_RELWITHDEBINFO} -march=x86-64-v2")
++            set(CMAKE_\${lang}_FLAGS_RELEASE "\${CMAKE_\${lang}_FLAGS_RELEASE} -march=x86-64")
++            set(CMAKE_\${lang}_FLAGS_RELWITHDEBINFO "\${CMAKE_\${lang}_FLAGS_RELWITHDEBINFO} -march=x86-64")
+         endforeach()
+     endif()
+ endif()
