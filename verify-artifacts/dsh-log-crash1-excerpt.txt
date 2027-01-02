@@ -1,0 +1,6 @@
+---TAILLOG---
+dsh web: listening on 10.0.2.15 over plain HTTP; restrict this port to a trusted proxy or network
+dsh web: http://10.0.2.15:3080/?token=VX2ZWDE1d21mByQyLp9IjVhu2bGz03pQlUAe7vv8lfI
+[2]+  Illegal instruction (core dumped) nohup node /opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js web --no-open --host 10.0.2.15 --port 3080 1>/tmp/dsh.log 2>&1
+root@starry:~# [6nnohup node /opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js web 
+--no-open --host 10.0.2.15 --port 3080 > /tmp/dsh.log 2>&1 &

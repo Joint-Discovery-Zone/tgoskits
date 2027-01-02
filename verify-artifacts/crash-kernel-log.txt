@@ -1,0 +1,14 @@
+root@starry:~# [6n[37m[2364.945818 2:304942678061 [37mstarry_kernel::mm::aspace::backend:1077] [33mMPROTDBG range=VA:0x3f666000..VA:0x3f667000 flags=MappingFlags(READ | USER) leaves=1[m[m
+[37m[2365.916077 0:304942678061 [37mstarry_kernel::mm::aspace::backend:1077] [33mMPROTDBG range=VA:0x45465000..VA:0x45467000 flags=MappingFlags(READ | USER) leaves=2[m[m
+[37m[2365.929929 2:304942678061 [37mstarry_kernel::task::user:399] [33muser exception: ip=0x453a5aef, fault_addr=0x4548ec40, kind=IllegalInstruction, esr=0x0, ec=0x6, iss=0x0, info=ExceptionInfo { vector: 6, error_code: 0, cr2: 1162406976 }[m[m
+[37m[2365.933216 2:304942678061 [37mstarry_kernel::task::signal:172] [33muser register dump:
+  rip=0x00000000453a5aef rsp=0x000003ffffff8360 rflags=0x0000000000010206
+  rax=0x0000000000021fff rdi=0x0000000045467018 rsi=0x0000000000000000 rdx=0x0000000000020000[m[m
+[2]+  Illegal instruction (core dumped) nohup node /opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js web --no-open --host 10.0.2.15 --port 3080 1>/tmp/dsh.log 2>&1
+[37m[3008.777594 0:38654705719 [37mstarry_kernel::mm::aspace::backend:1077] [33mMPROTDBG range=VA:0x4005f000..VA:0x40060000 flags=MappingFlags(READ | USER) leaves=1[m[m
+[37m[3030.152475 2:38654705719 [37mstarry_kernel::mm::aspace::backend:1077] [33mMPROTDBG range=VA:0x454a5000..VA:0x454a7000 flags=MappingFlags(READ | USER) leaves=2[m[m
+[37m[3030.158916 2:38654705719 [37mstarry_kernel::task::user:399] [33muser exception: ip=0x453e5aef, fault_addr=0x454cec40, kind=IllegalInstruction, esr=0x0, ec=0x6, iss=0x0, info=ExceptionInfo { vector: 6, error_code: 0, cr2: 1162669120 }[m[m
+[37m[3030.160923 2:38654705719 [37mstarry_kernel::task::signal:172] [33muser register dump:
+  rip=0x00000000453e5aef rsp=0x000003ffffff8360 rflags=0x0000000000010206
+  rax=0x0000000000021fff rdi=0x00000000454a7018 rsi=0x0000000000000000 rdx=0x0000000000020000[m[m
+[1]+  Illegal instruction (core dumped) nohup node /opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js web --no-open --host 10.0.2.15 --port 3080 1>/tmp/dsh.log 2>&1

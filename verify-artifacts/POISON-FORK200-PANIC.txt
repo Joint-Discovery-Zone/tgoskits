@@ -1,0 +1,63 @@
+[636.462133 2:4294967351 starry_kernel::task::signal:722] Send signal SIGPROF to thread 236
+[636.463254 3:493921239115 starry_kernel::task::ops:563] Task(493921239115, "fork200") exit with code: 0
+[636.461883 4:571230650467 starry_kernel::task::signal:769] Send signal SIGCHLD to process 4838
+[636.466752 5:575525617763 starry_kernel::task::user:83] Enter user space: ip=0x6015bb9f, sp=0x3fffffffb30
+[636.473760 1:4294967351 starry_kernel::task::signal:722] Send signal SIGPROF to thread 236
+[636.462960 2:455266533551 starry_kernel::task::ops:563] Task(455266533551, "fork200") exit with code: 0
+[636.480025 3:4294967351 starry_kernel::task::signal:722] Send signal SIGPROF to thread 236
+[636.476354 4:493921239115 starry_kernel::task::signal:769] Send signal SIGCHLD to process 4838
+
+ARCEOS_PANIC_EMERGENCY
+panicked at components/axcpu/src/arch/x86_64/trap.rs:107:5:
+Unhandled #PF @ 0xffffffff806ee0b4, fault_vaddr=VA:0x10, error_code=0x0 (PageFaultFlags(READ)):
+TrapFrame {
+    regs: GeneralRegisters {
+        rax: 0xffff80004753a2c0,
+        rcx: 0x0,
+        rdx: 0xffff800042e5d110,
+        rbx: 0xffffffff809d7938,
+        rbp: 0xffff80007d3494b0,
+        rsi: 0xffff80007d34a120,
+        rdi: 0xffff80007d349c98,
+        r8: 0x490,
+        r9: 0x0,
+        r10: 0x1,
+        r11: 0xffff8000498b3080,
+        r12: 0x2,
+        r13: 0xffff80007d34a068,
+        r14: 0x1,
+        r15: 0xffff80007d349808,
+    },
+    vector: 0xe,
+    error_code: 0x0,
+    rip: 0xffffffff806ee0b4,
+    cs: 0x8,
+    rflags: 0x10202,
+    rsp: 0xffff80007d3487d0,
+    ss: 0x0,
+}
+BACKTRACE_BEGIN kind=trap arch=x86_64 alloc=true map=true
+BT 0 ip=0xffffffff806ee0b5 fp=0xffff80007d3494b0 symbol=<starry_kernel[e0fde7590580d9ae]::pseudofs::mount_types::PSEUDO_FILESYSTEMS::{closure#3} as core[1ee878558b6ff430]::ops::function::FnOnce<()>>::call_once at /opt/rustup/toolchains/nightly-2026-11-13-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/ops/function.rs:250
+BT 1 ip=0xffffffff80928193 fp=0xffff80007d349df0 symbol=<kbpf_basic[2f1432d3d3d8a72a]::map::array::PerCpuArrayMap<starry_kernel[e0fde7590580d9ae]::ebpf::transform::PerCpuImpl> as kbpf_basic[2f1432d3d3d8a72a]::map::BpfMapCommonOps>::map_values_ptr_range at /opt/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/kbpf-basic-0.6.0/src/map/array.rs:213
+BT 2 ip=0xffffffff808a4704 fp=0xffff80007d34a720 symbol=starry_kernel[e0fde7590580d9ae]::syscall::signal::sys_tgkill at /workspace/tgoskits/os/StarryOS/kernel/src/syscall/signal.rs:387
+BT 3 ip=0xffffffff808b6236 fp=0xffff80007d34aae0 symbol=starry_kernel[e0fde7590580d9ae]::syscall::ipc::shm::sys_shmctl at /workspace/tgoskits/os/StarryOS/kernel/src/syscall/ipc/shm.rs:178
+BT 4 ip=0xffffffff8079008f fp=0xffff80007d34af80 symbol=starry_kernel[e0fde7590580d9ae]::entry::init_candidates at /workspace/tgoskits/os/StarryOS/kernel/src/entry.rs:29
+BT 5 ip=0xffffffff80295400 fp=0xffff80007d34afa0 symbol=<ax_task[cbb986732c60fda8]::sched::system::cpu::local::CpuLocal>::scheduler_work_due_from_rq_observation at /workspace/tgoskits/components/ax-task/src/sched/system/cpu/local/owner_deadline.rs:77
+BT 6 ip=0xffffffff802afc6c fp=0xffff80007d34aff0 symbol=<ax_task[cbb986732c60fda8]::sched::system::task_system::root_domain::RootDomain>::deliver_fair_nohz_balancer at /workspace/tgoskits/components/ax-task/src/sched/system/task_system/root_domain/fair_balance.rs:72
+BACKTRACE_END
+
+
+BACKTRACE_BEGIN kind=panic arch=x86_64 alloc=false map=true
+BT 0 ip=0xffffffff80226fa6 fp=0xffff80007d348550 symbol=ax_runtime[d85d2c687c1015fd]::guard::assert_boot_preemption_held at /workspace/tgoskits/os/arceos/modules/axruntime/src/guard/mod.rs:14
+BT 1 ip=0xffffffff8041007b fp=0xffff80007d348590 symbol=core[1ee878558b6ff430]::fmt::float::float_to_decimal_common_exact::<f64> at /opt/rustup/toolchains/nightly-2026-11-13-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/fmt/float.rs:36
+BT 2 ip=0xffffffff80073629 fp=0xffff80007d348710 symbol=bitflags[661e49071c648032]::parser::to_writer::<ax_cpu[a2a3f26e17990922]::trap::fault::PageFaultFlags, &mut core[1ee878558b6ff430]::fmt::Formatter> at /opt/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/bitflags-2.13.2/src/parser.rs:42
+BT 3 ip=0xffffffff80001b49 fp=0xffff80007d3494b0 symbol=trap_vector_entries
+BT 4 ip=0xffffffff80928193 fp=0xffff80007d349df0 symbol=<kbpf_basic[2f1432d3d3d8a72a]::map::array::PerCpuArrayMap<starry_kernel[e0fde7590580d9ae]::ebpf::transform::PerCpuImpl> as kbpf_basic[2f1432d3d3d8a72a]::map::BpfMapCommonOps>::map_values_ptr_range at /opt/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/kbpf-basic-0.6.0/src/map/array.rs:213
+BT 5 ip=0xffffffff808a4704 fp=0xffff80007d34a720 symbol=starry_kernel[e0fde7590580d9ae]::syscall::signal::sys_tgkill at /workspace/tgoskits/os/StarryOS/kernel/src/syscall/signal.rs:387
+BT 6 ip=0xffffffff808b6236 fp=0xffff80007d34aae0 symbol=starry_kernel[e0fde7590580d9ae]::syscall::ipc::shm::sys_shmctl at /workspace/tgoskits/os/StarryOS/kernel/src/syscall/ipc/shm.rs:178
+BT 7 ip=0xffffffff8079008f fp=0xffff80007d34af80 symbol=starry_kernel[e0fde7590580d9ae]::entry::init_candidates at /workspace/tgoskits/os/StarryOS/kernel/src/entry.rs:29
+BT 8 ip=0xffffffff80295400 fp=0xffff80007d34afa0 symbol=<ax_task[cbb986732c60fda8]::sched::system::cpu::local::CpuLocal>::scheduler_work_due_from_rq_observation at /workspace/tgoskits/components/ax-task/src/sched/system/cpu/local/owner_deadline.rs:77
+BT 9 ip=0xffffffff802afc6c fp=0xffff80007d34aff0 symbol=<ax_task[cbb986732c60fda8]::sched::system::task_system::root_domain::RootDomain>::deliver_fair_nohz_balancer at /workspace/tgoskits/components/ax-task/src/sched/system/task_system/root_domain/fair_balance.rs:72
+BACKTRACE_END
+
+=== serial closed ===

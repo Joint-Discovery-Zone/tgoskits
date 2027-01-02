@@ -1,0 +1,100 @@
+[ 10.612306 1:4294967338 starry_kernel::mm::aspace::backend:292] POISON-HIT #0 frame PA:0x71cff000 size=0x1000: 137/496 canary, first_clobber_off=0x0 val=0x0000000000003000
+[ 10.618065 1:4294967338 starry_kernel::mm::aspace::backend:292] POISON-HIT #1 frame PA:0x71d01000 size=0x1000: 122/496 canary, first_clobber_off=0x0 val=0x0000000000003000
+[ 10.754009 1:4294967338 starry_kernel::mm::aspace::backend:292] POISON-HIT #2 frame PA:0x71cbb000 size=0x1000: 137/496 canary, first_clobber_off=0x0 val=0x0000000000003000
+[ 10.757046 1:4294967338 starry_kernel::mm::aspace::backend:292] POISON-HIT #3 frame PA:0x71d8f000 size=0x1000: 122/496 canary, first_clobber_off=0x0 val=0x0000000000003000
+[ 10.776215 2:8589934635 starry_kernel::mm::aspace::backend:292] POISON-HIT #4 frame PA:0x71d86000 size=0x1000: 489/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[ 10.776999 2:8589934635 starry_kernel::mm::aspace::backend:292] POISON-HIT #5 frame PA:0x71d0c000 size=0x1000: 189/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[ 10.780687 2:8589934635 starry_kernel::mm::aspace::backend:292] POISON-HIT #6 frame PA:0x71d6f000 size=0x1000: 61/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[ 10.841331 2:8589934636 starry_kernel::mm::aspace::backend:292] POISON-HIT #7 frame PA:0x72083000 size=0x1000: 392/496 canary, first_clobber_off=0x0 val=0x0000000000002000
+[ 10.871655 1:12884901932 starry_kernel::mm::aspace::backend:292] POISON-HIT #8 frame PA:0x71d1f000 size=0x1000: 27/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[ 10.896063 2:8589934635 starry_kernel::mm::aspace::backend:292] POISON-HIT #9 frame PA:0x72086000 size=0x1000: 489/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[ 10.904215 3:17179869228 starry_kernel::mm::aspace::backend:292] POISON-HIT #10 frame PA:0x7200d000 size=0x1000: 189/496 canary, first_clobber_off=0x0 val=0xfffffffc7fffffff
+[ 10.916566 2:8589934635 starry_kernel::mm::aspace::backend:292] POISON-HIT #11 frame PA:0x72090000 size=0x1000: 189/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[ 10.921022 2:8589934635 starry_kernel::mm::aspace::backend:292] POISON-HIT #12 frame PA:0x7208f000 size=0x1000: 61/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[ 10.923031 1:21474836524 starry_kernel::mm::aspace::backend:292] POISON-HIT #13 frame PA:0x72081000 size=0x1000: 92/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[ 10.923580 1:21474836524 starry_kernel::mm::aspace::backend:292] POISON-HIT #14 frame PA:0x72068000 size=0x1000: 62/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[ 10.928540 0:21474836524 starry_kernel::mm::aspace::backend:292] POISON-HIT #15 frame PA:0x7208d000 size=0x1000: 192/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[ 10.930488 1:21474836524 starry_kernel::mm::aspace::backend:292] POISON-HIT #16 frame PA:0x7205b000 size=0x1000: 61/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[ 10.939922 0:21474836524 starry_kernel::mm::aspace::backend:292] POISON-HIT #17 frame PA:0x72082000 size=0x1000: 392/496 canary, first_clobber_off=0x0 val=0x0000000000002000
+[ 10.951313 2:8589934635 starry_kernel::mm::aspace::backend:292] POISON-HIT #18 frame PA:0x7209b000 size=0x1000: 189/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[ 10.960849 1:25769803820 starry_kernel::mm::aspace::backend:292] POISON-HIT #19 frame PA:0x72070000 size=0x1000: 189/496 canary, first_clobber_off=0x0 val=0xfffffffc7fffffff
+[ 10.963679 1:25769803820 starry_kernel::mm::aspace::backend:292] POISON-HIT #20 frame PA:0x720bd000 size=0x1000: 61/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[ 10.966064 1:25769803820 starry_kernel::mm::aspace::backend:292] POISON-HIT #21 frame PA:0x7206a000 size=0x1000: 199/496 canary, first_clobber_off=0x0 val=0x00000000000c6000
+[ 10.969805 1:25769803820 starry_kernel::mm::aspace::backend:292] POISON-HIT #22 frame PA:0x7205b000 size=0x1000: 392/496 canary, first_clobber_off=0x0 val=0x0000000000003000
+[ 10.972668 1:25769803820 starry_kernel::mm::aspace::backend:292] POISON-HIT #23 frame PA:0x72064000 size=0x1000: 392/496 canary, first_clobber_off=0x0 val=0x0000000000002000
+[ 10.987204 1:25769803820 starry_kernel::mm::aspace::backend:292] POISON-HIT #24 frame PA:0x720a4000 size=0x1000: 137/496 canary, first_clobber_off=0x0 val=0x0000000000003000
+[ 10.989759 1:25769803820 starry_kernel::mm::aspace::backend:292] POISON-HIT #25 frame PA:0x72088000 size=0x1000: 122/496 canary, first_clobber_off=0x0 val=0x0000000000003000
+[ 11.001099 2:8589934635 starry_kernel::mm::aspace::backend:292] POISON-HIT #26 frame PA:0x7205c000 size=0x1000: 189/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[ 11.005212 2:8589934635 starry_kernel::mm::aspace::backend:292] POISON-HIT #27 frame PA:0x72002000 size=0x1000: 393/496 canary, first_clobber_off=0x0 val=0x657a69732c6b3030
+[ 11.015805 2:30064771116 starry_kernel::mm::aspace::backend:292] POISON-HIT #28 frame PA:0x72078000 size=0x1000: 189/496 canary, first_clobber_off=0x0 val=0xfffffffc7fffffff
+[ 11.016399 2:30064771116 starry_kernel::mm::aspace::backend:292] POISON-HIT #29 frame PA:0x71d1f000 size=0x1000: 61/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[ 11.040838 1:8589934635 starry_kernel::mm::aspace::backend:292] POISON-HIT #30 frame PA:0x720a4000 size=0x1000: 152/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[ 11.057809 0:34359738412 starry_kernel::mm::aspace::backend:292] POISON-HIT #31 frame PA:0x72087000 size=0x1000: 392/496 canary, first_clobber_off=0x0 val=0x0000000000002000
+[ 11.078388 0:38654705708 starry_kernel::mm::aspace::backend:292] POISON-HIT #32 frame PA:0x7208c000 size=0x1000: 189/496 canary, first_clobber_off=0x0 val=0xfffffffc7fffffff
+[ 11.079567 1:38654705708 starry_kernel::mm::aspace::backend:292] POISON-HIT #33 frame PA:0x720c7000 size=0x1000: 61/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[ 11.086849 1:38654705708 starry_kernel::mm::aspace::backend:292] POISON-HIT #34 frame PA:0x72090000 size=0x1000: 392/496 canary, first_clobber_off=0x0 val=0x0000000000003000
+[ 11.130192 4:8589934635 starry_kernel::mm::aspace::backend:292] POISON-HIT #35 frame PA:0x720f0000 size=0x1000: 188/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[ 11.136401 2:47244640300 starry_kernel::mm::aspace::backend:292] POISON-HIT #36 frame PA:0x7209a000 size=0x1000: 189/496 canary, first_clobber_off=0x0 val=0xfffffffc7fffffff
+[ 11.148083 0:47244640300 starry_kernel::mm::aspace::backend:292] POISON-HIT #37 frame PA:0x720a6000 size=0x1000: 392/496 canary, first_clobber_off=0x0 val=0x0000000000002000
+[ 11.172529 2:51539607596 starry_kernel::mm::aspace::backend:292] POISON-HIT #38 frame PA:0x720ce000 size=0x1000: 189/496 canary, first_clobber_off=0x0 val=0xfffffffc7fffffff
+[ 11.182200 1:51539607596 starry_kernel::mm::aspace::backend:292] POISON-HIT #39 frame PA:0x71df1000 size=0x1000: 392/496 canary, first_clobber_off=0x0 val=0x0000000000003000
+[ 11.206312 1:55834574892 starry_kernel::mm::aspace::backend:292] POISON-HIT #40 frame PA:0x720f0000 size=0x1000: 392/496 canary, first_clobber_off=0x0 val=0x0000000000003000
+[ 11.207813 1:55834574892 starry_kernel::mm::aspace::backend:292] POISON-HIT #41 frame PA:0x720b5000 size=0x1000: 392/496 canary, first_clobber_off=0x0 val=0x0000000000002000
+[ 11.215396 2:55834574892 starry_kernel::mm::aspace::backend:292] POISON-HIT #42 frame PA:0x72070000 size=0x1000: 424/496 canary, first_clobber_off=0x0 val=0x2f6e6962732f3a64
+[ 11.263400 1:4294967338 starry_kernel::mm::aspace::backend:292] POISON-HIT #43 frame PA:0x71d0d000 size=0x1000: 152/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[ 11.266413 1:4294967338 starry_kernel::mm::aspace::backend:292] POISON-HIT #44 frame PA:0x71d83000 size=0x1000: 68/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[ 11.269488 1:4294967338 starry_kernel::mm::aspace::backend:292] POISON-HIT #45 frame PA:0x71d8a000 size=0x1000: 137/496 canary, first_clobber_off=0x0 val=0x0000000000003000
+[ 11.271841 1:4294967338 starry_kernel::mm::aspace::backend:292] POISON-HIT #46 frame PA:0x71d83000 size=0x1000: 122/496 canary, first_clobber_off=0x0 val=0x0000000000003000
+[ 11.308507 2:4294967338 starry_kernel::mm::aspace::backend:292] POISON-HIT #47 frame PA:0x71d6e000 size=0x1000: 137/496 canary, first_clobber_off=0x0 val=0x0000000000003000
+[ 11.312196 2:4294967338 starry_kernel::mm::aspace::backend:292] POISON-HIT #48 frame PA:0x71d90000 size=0x1000: 122/496 canary, first_clobber_off=0x0 val=0x0000000000003000
+[ 11.329781 1:12884901931 starry_kernel::mm::aspace::backend:292] POISON-HIT #49 frame PA:0x71ddc000 size=0x1000: 189/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[ 30.931435 4:493921239085 ax_mm::backend::alloc:198] POISON-HIT #0 frame PA:0x73bdf000 size=0x1000: 100/496 canary, first_clobber_off=0x0 val=0xffffffff8001efdf
+[ 30.931567 4:493921239085 ax_mm::backend::alloc:198] POISON-HIT #1 frame PA:0x73da5000 size=0x1000: 137/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[ 31.184038 0:493921239085 ax_mm::backend::alloc:198] POISON-HIT #2 frame PA:0x720f6000 size=0x1000: 335/496 canary, first_clobber_off=0x380 val=0x000000003f786000
+[ 31.184127 0:493921239085 ax_mm::backend::alloc:198] POISON-HIT #3 frame PA:0x720f7000 size=0x1000: 390/496 canary, first_clobber_off=0x140 val=0x000003e6000000e6
+[ 32.097329 1:17179869226 ax_mm::backend::alloc:198] POISON-HIT #4 frame PA:0x74d7e000 size=0x1000: 489/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[ 32.187522 4:8589934648 ax_mm::backend::alloc:198] POISON-HIT #5 frame PA:0x7384e000 size=0x1000: 489/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[ 32.209336 5:8589934648 ax_mm::backend::alloc:198] POISON-HIT #6 frame PA:0x72291000 size=0x1000: 1/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[ 32.209382 5:8589934648 ax_mm::backend::alloc:198] POISON-HIT #7 frame PA:0x7228e000 size=0x1000: 130/496 canary, first_clobber_off=0x180 val=0x00000000000a0000
+[ 32.209401 5:8589934648 ax_mm::backend::alloc:198] POISON-HIT #8 frame PA:0x7228f000 size=0x1000: 115/496 canary, first_clobber_off=0x0 val=0x000000000000016e
+[ 32.209424 5:8589934648 ax_mm::backend::alloc:198] POISON-HIT #9 frame PA:0x72de5000 size=0x1000: 165/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[ 32.209447 5:8589934648 ax_mm::backend::alloc:198] POISON-HIT #10 frame PA:0x72de7000 size=0x1000: 217/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[ 32.209500 5:8589934648 ax_mm::backend::alloc:198] POISON-HIT #11 frame PA:0x72616000 size=0x1000: 489/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[ 32.209604 5:8589934648 ax_mm::backend::alloc:198] POISON-HIT #12 frame PA:0x72ac6000 size=0x1000: 489/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[ 32.209754 5:8589934648 ax_mm::backend::alloc:198] POISON-HIT #13 frame PA:0x7579e000 size=0x1000: 488/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[ 32.537061 3:25769803832 ax_mm::backend::alloc:198] POISON-HIT #14 frame PA:0x75786000 size=0x1000: 189/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[ 32.653182 1:30064771128 ax_mm::backend::alloc:198] POISON-HIT #15 frame PA:0x73b76000 size=0x1000: 488/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[ 32.653284 1:30064771128 ax_mm::backend::alloc:198] POISON-HIT #16 frame PA:0x757ee000 size=0x1000: 489/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[ 32.863172 1:34359738419 ax_mm::backend::alloc:198] POISON-HIT #17 frame PA:0x7580e000 size=0x1000: 488/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[ 86.402557 5:8589934649 ax_mm::backend::alloc:198] POISON-HIT #18 frame PA:0x77ec9000 size=0x1000: 189/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[ 86.402732 5:8589934649 ax_mm::backend::alloc:198] POISON-HIT #19 frame PA:0x77e8e000 size=0x1000: 488/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[172.987993 2:17179869226 ax_mm::backend::alloc:198] POISON-HIT #20 frame PA:0x64d2b000 size=0x1000: 61/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[172.988041 2:17179869226 ax_mm::backend::alloc:198] POISON-HIT #21 frame PA:0x63dd3000 size=0x1000: 61/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[172.988113 2:17179869226 ax_mm::backend::alloc:198] POISON-HIT #22 frame PA:0x63919000 size=0x1000: 268/496 canary, first_clobber_off=0x0 val=0xffffffff8001efdf
+[172.988264 2:17179869226 ax_mm::backend::alloc:198] POISON-HIT #23 frame PA:0x64d69000 size=0x1000: 61/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[172.988334 2:17179869226 ax_mm::backend::alloc:198] POISON-HIT #24 frame PA:0x636b5000 size=0x1000: 61/496 canary, first_clobber_off=0x0 val=0xffffffff8001efdf
+[242.025634 1:1748051689537 ax_mm::backend::alloc:198] POISON-HIT #25 frame PA:0x6c014000 size=0x1000: 132/496 canary, first_clobber_off=0x380 val=0x0000000060123000
+[242.025672 1:1748051689537 ax_mm::backend::alloc:198] POISON-HIT #26 frame PA:0x6c015000 size=0x1000: 26/496 canary, first_clobber_off=0x0 val=0x0000000000001fd3
+[242.422164 1:1748051689537 ax_mm::backend::alloc:198] POISON-HIT #27 frame PA:0x6df10000 size=0x1000: 204/496 canary, first_clobber_off=0x0 val=0xffff8000000012f7
+[244.210393 5:1748051689537 ax_mm::backend::alloc:198] POISON-HIT #33 frame PA:0x6de5b000 size=0x1000: 61/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[244.237933 5:1748051689537 ax_mm::backend::alloc:198] POISON-HIT #34 frame PA:0x6c2b9000 size=0x1000: 165/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[244.270897 5:1748051689537 ax_mm::backend::alloc:198] POISON-HIT #35 frame PA:0x6c02f000 size=0x1000: 61/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[244.274329 5:1748051689537 ax_mm::backend::alloc:198] POISON-HIT #36 frame PA:0x6bed6000 size=0x1000: 189/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[244.274372 5:1748051689537 ax_mm::backend::alloc:198] POISON-HIT #37 frame PA:0x6c14d000 size=0x1000: 61/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[244.307390 5:1748051689537 ax_mm::backend::alloc:198] POISON-HIT #38 frame PA:0x6cb7b000 size=0x1000: 61/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[244.325503 5:1748051689537 ax_mm::backend::alloc:198] POISON-HIT #39 frame PA:0x6cb0c000 size=0x1000: 165/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[244.334028 5:1748051689537 ax_mm::backend::alloc:198] POISON-HIT #40 frame PA:0x6e0bb000 size=0x1000: 152/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[244.338888 5:1748051689537 ax_mm::backend::alloc:198] POISON-HIT #41 frame PA:0x6e1fc000 size=0x1000: 189/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[244.404734 5:1748051689537 ax_mm::backend::alloc:198] POISON-HIT #42 frame PA:0x6bcb9000 size=0x1000: 61/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[244.417824 5:1748051689537 ax_mm::backend::alloc:198] POISON-HIT #43 frame PA:0x6bb03000 size=0x1000: 152/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[244.417895 5:1748051689537 ax_mm::backend::alloc:198] POISON-HIT #44 frame PA:0x6cd26000 size=0x1000: 488/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[244.417954 5:1748051689537 ax_mm::backend::alloc:198] POISON-HIT #45 frame PA:0x6ecb6000 size=0x1000: 489/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[244.423583 5:1748051689537 ax_mm::backend::alloc:198] POISON-HIT #46 frame PA:0x6eb16000 size=0x1000: 489/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[244.433534 5:1748051689537 ax_mm::backend::alloc:198] POISON-HIT #47 frame PA:0x6e85e000 size=0x1000: 489/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[244.460969 3:1748051689537 ax_mm::backend::alloc:198] POISON-HIT #48 frame PA:0x6e636000 size=0x1000: 489/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[244.465816 3:1748051689537 ax_mm::backend::alloc:198] POISON-HIT #49 frame PA:0x6c69e000 size=0x1000: 489/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[244.151584 2:1748051689537 ax_mm::backend::alloc:198] POISON-HIT #28 frame PA:0x6e317000 size=0x1000: 185/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[244.151838 2:1748051689537 ax_mm::backend::alloc:198] POISON-HIT #29 frame PA:0x6c5ef000 size=0x1000: 152/496 canary, first_clobber_off=0x0 val=0x0000000000000000
+[244.157849 2:1748051689537 ax_mm::backend::alloc:198] POISON-HIT #30 frame PA:0x6bf40000 size=0x1000: 151/496 canary, first_clobber_off=0x80 val=0xffff80006bf40200
+[244.157890 2:1748051689537 ax_mm::backend::alloc:198] POISON-HIT #31 frame PA:0x6d570000 size=0x1000: 155/496 canary, first_clobber_off=0x80 val=0xffff80006d570600
+[244.158072 2:1748051689537 ax_mm::backend::alloc:198] POISON-HIT #32 frame PA:0x6c2b0000 size=0x1000: 148/496 canary, first_clobber_off=0x0 val=0x0000000000000000
